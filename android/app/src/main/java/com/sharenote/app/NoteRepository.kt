@@ -17,6 +17,7 @@ import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
@@ -27,6 +28,7 @@ data class NoteItem(
     val title: String,
     val text: String,
     val createdAtMillis: Long,
+    val updatedAtMillis: Long? = null,
     val isPending: Boolean = false,
 )
 
@@ -64,13 +66,15 @@ object WorkspaceConfig {
     fun saveCachedNotes(context: Context, workspaceId: String, notes: List<NoteItem>) {
         val array = JSONArray()
         notes.forEach { n ->
-            array.put(
-                JSONObject()
-                    .put("id", n.id)
-                    .put("title", n.title)
-                    .put("text", n.text)
-                    .put("createdAtMillis", n.createdAtMillis)
-            )
+            val obj = JSONObject()
+                .put("id", n.id)
+                .put("title", n.title)
+                .put("text", n.text)
+                .put("createdAtMillis", n.createdAtMillis)
+            if (n.updatedAtMillis != null) {
+                obj.put("updatedAtMillis", n.updatedAtMillis)
+            }
+            array.put(obj)
         }
         val wrapper = JSONObject()
             .put("workspaceId", workspaceId)
@@ -91,12 +95,14 @@ object WorkspaceConfig {
             val list = ArrayList<NoteItem>(array.length())
             for (i in 0 until array.length()) {
                 val obj = array.optJSONObject(i) ?: continue
+                val updated = if (obj.has("updatedAtMillis")) obj.optLong("updatedAtMillis") else null
                 list.add(
                     NoteItem(
                         id = obj.optString("id"),
                         title = obj.optString("title"),
                         text = obj.optString("text"),
                         createdAtMillis = obj.optLong("createdAtMillis"),
+                        updatedAtMillis = updated,
                         isPending = false,
                     )
                 )
@@ -119,6 +125,7 @@ object PendingNotesStore {
             title = title,
             text = text,
             createdAtMillis = System.currentTimeMillis(),
+            updatedAtMillis = null,
             isPending = true,
         )
         val all = readAllRaw(context).toMutableList()
@@ -137,6 +144,7 @@ object PendingNotesStore {
                     title = it.title,
                     text = it.text,
                     createdAtMillis = it.createdAtMillis,
+                    updatedAtMillis = null,
                     isPending = true,
                 )
             }
@@ -400,14 +408,16 @@ object NoteRepository {
     private fun updateNoteSync(workspaceId: String, noteId: String, title: String, text: String) {
         val encodedWorkspace = Uri.encode(workspaceId)
         val encodedNote = Uri.encode(noteId)
+        val nowIso = formatIsoUtc(System.currentTimeMillis())
         val body = JSONObject().put(
             "fields",
             JSONObject()
                 .put("title", JSONObject().put("stringValue", title))
                 .put("text", JSONObject().put("stringValue", text))
+                .put("updatedAt", JSONObject().put("timestampValue", nowIso))
         )
         val url =
-            "$BASE_DOCS/workspaces/$encodedWorkspace/notes/$encodedNote?updateMask.fieldPaths=title&updateMask.fieldPaths=text&key=$API_KEY"
+            "$BASE_DOCS/workspaces/$encodedWorkspace/notes/$encodedNote?updateMask.fieldPaths=title&updateMask.fieldPaths=text&updateMask.fieldPaths=updatedAt&key=$API_KEY"
         request(url, "PATCH", body.toString())
     }
 
@@ -447,12 +457,14 @@ object NoteRepository {
             val title = fields.optJSONObject("title")?.optString("stringValue", "").orEmpty()
             val text = fields.optJSONObject("text")?.optString("stringValue", "").orEmpty()
             val tsStr = fields.optJSONObject("createdAt")?.optString("timestampValue", "").orEmpty()
+            val updStr = fields.optJSONObject("updatedAt")?.optString("timestampValue", "").orEmpty()
             items.add(
                 NoteItem(
                     id = id,
                     title = title,
                     text = text,
                     createdAtMillis = parseIsoUtc(tsStr),
+                    updatedAtMillis = if (updStr.isNotEmpty()) parseIsoUtc(updStr) else null,
                     isPending = false,
                 )
             )
@@ -501,6 +513,13 @@ object NoteRepository {
         } finally {
             conn.disconnect()
         }
+    }
+
+    private fun formatIsoUtc(millis: Long): String {
+        val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+        return fmt.format(Date(millis))
     }
 
     private fun parseIsoUtc(raw: String): Long {

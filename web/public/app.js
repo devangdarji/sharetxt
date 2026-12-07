@@ -15,6 +15,8 @@ import {
 import { firebaseConfig } from "./firebase-config.js";
 
 const THEME_STORAGE_KEY = "sharenote_theme";
+const THEMES = ["light", "dark", "amoled"];
+const THEME_LABELS = { light: "Light", dark: "Dark", amoled: "AMOLED" };
 const URL_REGEX = /(https?:\/\/[^\s<>"']+)/gi;
 const NUMBERED_LINE_REGEX = /^(\s*)(\d{1,3})\.\s+(.*)$/;
 const EMPTY_NUMBERED_LINE_REGEX = /^(\s*)(\d{1,3})\.\s*$/;
@@ -48,6 +50,7 @@ let unsubscribe = null;
 let currentWorkspaceId = "";
 let allNotes = [];
 const expandedNoteIds = new Set();
+const openInfoIds = new Set();
 let editingNoteId = null;
 let hasSnapshotError = false;
 let toastTimer = null;
@@ -55,13 +58,16 @@ let toastTimer = null;
 function initTheme() {
   const saved = localStorage.getItem(THEME_STORAGE_KEY);
   const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-  applyTheme(saved || (prefersDark ? "dark" : "light"));
+  const initial = THEMES.includes(saved) ? saved : (prefersDark ? "dark" : "light");
+  applyTheme(initial);
 }
 
 function applyTheme(theme) {
   document.documentElement.setAttribute("data-theme", theme);
   localStorage.setItem(THEME_STORAGE_KEY, theme);
-  themeLabel.textContent = theme === "dark" ? "Light" : "Dark";
+  const next = THEMES[(THEMES.indexOf(theme) + 1) % THEMES.length];
+  themeLabel.textContent = `Theme: ${THEME_LABELS[theme]}`;
+  themeBtn.title = `Switch to ${THEME_LABELS[next]} theme`;
 }
 
 function showToast(message) {
@@ -122,6 +128,7 @@ function lockWorkspace() {
   currentWorkspaceId = "";
   allNotes = [];
   expandedNoteIds.clear();
+  openInfoIds.clear();
   editingNoteId = null;
   hasSnapshotError = false;
   goTopBtn.classList.add("hidden");
@@ -142,22 +149,17 @@ function lockWorkspace() {
   keyInput.focus();
 }
 
-function formatTimestamp(ts, pending) {
-  if (pending || !ts || typeof ts.toDate !== "function") {
-    return pending ? "Pending sync (will sync once online)" : "Just now";
+function formatExactTimestamp(ts) {
+  if (!ts || typeof ts.toDate !== "function") {
+    return "Just now";
   }
-  const date = ts.toDate();
-  const diffSec = Math.floor((Date.now() - date.getTime()) / 1000);
-  const exact = date.toLocaleString(undefined, {
+  return ts.toDate().toLocaleString(undefined, {
     month: "short",
     day: "numeric",
+    year: "numeric",
     hour: "numeric",
     minute: "2-digit",
   });
-  if (diffSec < 60) return `Just now · ${exact}`;
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago · ${exact}`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago · ${exact}`;
-  return exact;
 }
 
 function renderLinkifiedText(container, text) {
@@ -303,9 +305,30 @@ function createNoteElement(note) {
   const head = document.createElement("div");
   head.className = "note-head";
 
-  const time = document.createElement("span");
-  time.className = note.pending ? "note-time note-pending" : "note-time";
-  time.textContent = formatTimestamp(note.createdAt, note.pending);
+  const leftGroup = document.createElement("div");
+  leftGroup.className = "note-actions";
+
+  const infoBtn = document.createElement("button");
+  infoBtn.type = "button";
+  infoBtn.className = "mini-btn";
+  infoBtn.textContent = "i";
+  infoBtn.title = "Created & edited timestamps";
+  infoBtn.addEventListener("click", () => {
+    if (openInfoIds.has(note.id)) {
+      openInfoIds.delete(note.id);
+    } else {
+      openInfoIds.add(note.id);
+    }
+    renderNotes();
+  });
+  leftGroup.appendChild(infoBtn);
+
+  if (note.pending) {
+    const pendingTag = document.createElement("span");
+    pendingTag.className = "note-time note-pending";
+    pendingTag.textContent = "Pending sync";
+    leftGroup.appendChild(pendingTag);
+  }
 
   const actions = document.createElement("div");
   actions.className = "note-actions";
@@ -371,9 +394,22 @@ function createNoteElement(note) {
     actions.appendChild(deleteBtn);
   }
 
-  head.appendChild(time);
+  head.appendChild(leftGroup);
   head.appendChild(actions);
   article.appendChild(head);
+
+  if (openInfoIds.has(note.id)) {
+    const infoBox = document.createElement("div");
+    infoBox.className = "note-info";
+    const createdStr = note.pending
+      ? "Pending sync (will sync once online)"
+      : formatExactTimestamp(note.createdAt);
+    const editedStr = note.updatedAt
+      ? formatExactTimestamp(note.updatedAt)
+      : "Not edited";
+    infoBox.textContent = `Created: ${createdStr} · Edited: ${editedStr}`;
+    article.appendChild(infoBox);
+  }
 
   if (isEditing) {
     const editBox = document.createElement("div");
@@ -532,6 +568,7 @@ function connectWorkspace(workspaceId) {
           title: d.title || "",
           text: d.text || "",
           createdAt: d.createdAt || null,
+          updatedAt: d.updatedAt || null,
           pending: docSnap.metadata.hasPendingWrites,
         };
       });
@@ -576,7 +613,9 @@ function saveManualNote() {
 
 themeBtn.addEventListener("click", () => {
   const current = document.documentElement.getAttribute("data-theme");
-  applyTheme(current === "dark" ? "light" : "dark");
+  const idx = THEMES.indexOf(current);
+  const next = THEMES[(idx + 1) % THEMES.length];
+  applyTheme(next);
 });
 
 lockBtn.addEventListener("click", lockWorkspace);

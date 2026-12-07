@@ -5,6 +5,18 @@ import android.content.Context
 import android.content.res.Configuration
 import android.os.Build
 
+enum class ThemeMode(val key: String, val label: String) {
+    SYSTEM("system", "System"),
+    AMOLED("amoled", "AMOLED"),
+    DARK("dark", "Dark"),
+    LIGHT("light", "Light");
+
+    companion object {
+        fun fromKey(key: String?): ThemeMode =
+            entries.firstOrNull { it.key == key } ?: SYSTEM
+    }
+}
+
 data class ThemePalette(
     val isDark: Boolean,
     val bg: Int,
@@ -23,18 +35,41 @@ data class ThemePalette(
 )
 
 object ThemeEngine {
-    fun resolve(context: Context): ThemePalette {
-        val nightMask = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
-        val isDark = nightMask == Configuration.UI_MODE_NIGHT_YES
+    private const val PREFS_NAME = "sharenote_prefs"
+    private const val KEY_THEME_MODE = "theme_mode"
 
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            try {
-                resolveDynamic(context, isDark)
-            } catch (_: Exception) {
-                resolveFallback(isDark)
+    fun getMode(context: Context): ThemeMode {
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_THEME_MODE, ThemeMode.SYSTEM.key)
+        return ThemeMode.fromKey(raw)
+    }
+
+    fun setMode(context: Context, mode: ThemeMode) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_THEME_MODE, mode.key)
+            .apply()
+    }
+
+    fun resolve(context: Context): ThemePalette {
+        return when (getMode(context)) {
+            ThemeMode.AMOLED -> amoledPalette()
+            ThemeMode.DARK -> fallbackPalette(isDark = true)
+            ThemeMode.LIGHT -> fallbackPalette(isDark = false)
+            ThemeMode.SYSTEM -> {
+                val nightMask =
+                    context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+                val isDark = nightMask == Configuration.UI_MODE_NIGHT_YES
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    try {
+                        resolveDynamic(context, isDark)
+                    } catch (_: Exception) {
+                        fallbackPalette(isDark)
+                    }
+                } else {
+                    fallbackPalette(isDark)
+                }
             }
-        } else {
-            resolveFallback(isDark)
         }
     }
 
@@ -77,7 +112,24 @@ object ThemeEngine {
         }
     }
 
-    private fun resolveFallback(isDark: Boolean): ThemePalette {
+    private fun amoledPalette(): ThemePalette = ThemePalette(
+        isDark = true,
+        bg = 0xFF000000.toInt(),
+        surface = 0xFF0A0A0C.toInt(),
+        surfaceAlt = 0xFF16161B.toInt(),
+        text = 0xFFFAFAFA.toInt(),
+        muted = 0xFF9CA3AF.toInt(),
+        border = 0xFF202026.toInt(),
+        accent = 0xFFFAFAFA.toInt(),
+        onAccent = 0xFF000000.toInt(),
+        link = 0xFF60A5FA.toInt(),
+        ok = 0xFF4ADE80.toInt(),
+        okBg = 0x224ADE80,
+        danger = 0xFFF87171.toInt(),
+        dangerBg = 0x24F87171,
+    )
+
+    private fun fallbackPalette(isDark: Boolean): ThemePalette {
         return if (isDark) {
             ThemePalette(
                 isDark = true,

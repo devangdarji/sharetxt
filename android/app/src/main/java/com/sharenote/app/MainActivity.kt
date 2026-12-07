@@ -1,24 +1,33 @@
 package com.sharenote.app
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.Editable
 import android.text.InputType
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.TextPaint
 import android.text.TextUtils
 import android.text.TextWatcher
 import android.text.method.LinkMovementMethod
-import android.text.util.Linkify
+import android.text.style.ClickableSpan
+import android.text.style.LeadingMarginSpan
+import android.text.style.RelativeSizeSpan
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -80,6 +89,7 @@ class MainActivity : Activity() {
     private var callbackRegistered = false
 
     private var syncStatusView: TextView? = null
+    private var themeChipView: Button? = null
     private var addNoteHeaderBtn: Button? = null
     private var countView: TextView? = null
     private var errorView: TextView? = null
@@ -182,6 +192,42 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun applySelectedTheme(mode: ThemeMode) {
+        ThemeEngine.setMode(this, mode)
+        palette = ThemeEngine.resolve(this)
+        rootView.setBackgroundColor(palette.bg)
+        configureSystemBars()
+        renderCurrentScreen()
+    }
+
+    private fun showThemeDialog() {
+        val modes = ThemeMode.entries.toTypedArray()
+        val labels = modes.map {
+            when (it) {
+                ThemeMode.SYSTEM -> "System (Material You)"
+                ThemeMode.AMOLED -> "AMOLED Black"
+                ThemeMode.DARK -> "Dark"
+                ThemeMode.LIGHT -> "Light"
+            }
+        }.toTypedArray()
+        val currentIdx = modes.indexOf(ThemeEngine.getMode(this)).coerceAtLeast(0)
+
+        val dialogTheme = if (palette.isDark) {
+            android.R.style.Theme_DeviceDefault_Dialog_Alert
+        } else {
+            android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
+        }
+
+        AlertDialog.Builder(this, dialogTheme)
+            .setTitle("Theme")
+            .setSingleChoiceItems(labels, currentIdx) { dialog, which ->
+                dialog.dismiss()
+                applySelectedTheme(modes[which])
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     private fun renderCurrentScreen() {
         rootView.removeAllViews()
         if (currentWorkspaceId.isEmpty()) {
@@ -209,6 +255,11 @@ class MainActivity : Activity() {
             setPadding(dp(22), dp(24), dp(22), dp(22))
         }
 
+        val titleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
         val title = TextView(this).apply {
             text = "Sharetxt"
             textSize = 20f
@@ -216,11 +267,27 @@ class MainActivity : Activity() {
             setTextColor(palette.text)
         }
 
+        val titleSpacer = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, 0, 1f)
+        }
+
+        val gateThemeBtn = smallActionBtn(
+            "Theme: ${ThemeEngine.getMode(this).label}",
+            palette.surfaceAlt,
+            palette.text
+        ) {
+            showThemeDialog()
+        }
+
+        titleRow.addView(title)
+        titleRow.addView(titleSpacer)
+        titleRow.addView(gateThemeBtn)
+
         val subtitle = TextView(this).apply {
             text = "Enter your access code once. Saved on this phone until you tap Lock."
             textSize = 13.5f
             setTextColor(palette.muted)
-            setPadding(0, dp(6), 0, dp(16))
+            setPadding(0, dp(8), 0, dp(16))
         }
 
         val codeInput = EditText(this).apply {
@@ -288,7 +355,7 @@ class MainActivity : Activity() {
         actionRow.addView(spacer)
         actionRow.addView(openBtn)
 
-        card.addView(title)
+        card.addView(titleRow)
         card.addView(subtitle)
         card.addView(codeInput)
         card.addView(errorLabel)
@@ -309,7 +376,6 @@ class MainActivity : Activity() {
             setPadding(dp(16), dp(12), dp(16), 0)
         }
 
-        // Fixed slim header bar
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -327,16 +393,38 @@ class MainActivity : Activity() {
             setTextColor(palette.text)
         }
 
+        val statusRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(2), 0, 0)
+        }
+
         val syncText = TextView(this).apply {
-            text = "Checking sync..."
+            text = "Checking..."
             textSize = 11.5f
             setTypeface(null, Typeface.BOLD)
             setTextColor(palette.muted)
         }
         syncStatusView = syncText
 
+        val themeBtn = smallActionBtn(
+            ThemeEngine.getMode(this).label,
+            palette.surfaceAlt,
+            palette.muted
+        ) {
+            showThemeDialog()
+        }.apply {
+            textSize = 10.5f
+            setPadding(dp(7), dp(2), dp(7), dp(2))
+        }
+        themeChipView = themeBtn
+
+        statusRow.addView(syncText)
+        statusRow.addView(space(dp(6)))
+        statusRow.addView(themeBtn)
+
         titleCol.addView(title)
-        titleCol.addView(syncText)
+        titleCol.addView(statusRow)
 
         val topSpacer = View(this).apply {
             layoutParams = LinearLayout.LayoutParams(0, 0, 1f)
@@ -359,7 +447,6 @@ class MainActivity : Activity() {
             setPadding(0, 0, 0, dp(10))
         }
 
-        // Composer Card inside scrollable ListView header
         val composer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = roundedBox(palette.surface, palette.border, dp(16), dp(1))
@@ -597,11 +684,11 @@ class MainActivity : Activity() {
         syncStatusView?.apply {
             when {
                 !online && pendingCount > 0 -> {
-                    text = "Offline · $pendingCount pending (will sync online)"
+                    text = "Offline · $pendingCount pending"
                     setTextColor(0xFFD97706.toInt())
                 }
                 !online -> {
-                    text = "Offline · Not synced"
+                    text = "Offline"
                     setTextColor(0xFFD97706.toInt())
                 }
                 isSyncing -> {
@@ -609,11 +696,11 @@ class MainActivity : Activity() {
                     setTextColor(palette.muted)
                 }
                 hasError -> {
-                    text = "Not synced · Error"
+                    text = "Not synced"
                     setTextColor(palette.danger)
                 }
                 pendingCount > 0 -> {
-                    text = "Syncing $pendingCount pending..."
+                    text = "Syncing $pendingCount..."
                     setTextColor(0xFFD97706.toInt())
                 }
                 else -> {
@@ -635,6 +722,125 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun showNoteInfoDialog(item: NoteItem) {
+        val created = if (item.isPending) {
+            "Pending sync (saved offline)"
+        } else {
+            formatExactTime(item.createdAtMillis)
+        }
+        val edited = if (item.updatedAtMillis != null) {
+            formatExactTime(item.updatedAtMillis)
+        } else {
+            "Not edited"
+        }
+        val status = if (item.isPending) "Pending offline upload" else "Synced"
+
+        val dialogTheme = if (palette.isDark) {
+            android.R.style.Theme_DeviceDefault_Dialog_Alert
+        } else {
+            android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
+        }
+
+        AlertDialog.Builder(this, dialogTheme)
+            .setTitle("Note Info")
+            .setMessage("Created: $created\nEdited: $edited\nStatus: $status")
+            .setPositiveButton("OK", null)
+            .show()
+    }
+
+    private fun openUrlPreferApp(rawUrl: String) {
+        val uri = Uri.parse(rawUrl)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val appIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+                    addCategory(Intent.CATEGORY_BROWSABLE)
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REQUIRE_NON_BROWSER
+                }
+                startActivity(appIntent)
+                return
+            } catch (_: ActivityNotFoundException) {
+                // Fall back to default browser if no native app handles this URL
+            } catch (_: Exception) {
+            }
+        }
+
+        try {
+            val browserIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            }
+            startActivity(browserIntent)
+        } catch (_: Exception) {
+            Toast.makeText(this, "Cannot open link", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun buildFormattedNoteBody(rawText: String): SpannableStringBuilder {
+        val lines = rawText.split("\n")
+        val ssb = SpannableStringBuilder()
+        val numberedLineRegex = Regex("""^(\s*)(\d{1,3})\.\s+(.*)$""")
+
+        lines.forEachIndexed { index, line ->
+            val isNumbered = numberedLineRegex.matches(line)
+            if (index > 0) {
+                ssb.append("\n")
+                if (isNumbered) {
+                    val gapStart = ssb.length
+                    ssb.append("\n")
+                    ssb.setSpan(
+                        RelativeSizeSpan(0.38f),
+                        gapStart,
+                        ssb.length,
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                    )
+                }
+            }
+
+            val lineStart = ssb.length
+            ssb.append(line)
+            val lineEnd = ssb.length
+
+            if (isNumbered) {
+                ssb.setSpan(
+                    LeadingMarginSpan.Standard(0, dp(16)),
+                    lineStart,
+                    lineEnd,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+            }
+
+            for (match in URL_REGEX.findAll(line)) {
+                var url = match.value
+                var endOffset = match.range.last + 1
+                while (url.isNotEmpty() && url.last() in "),.!?;:") {
+                    url = url.dropLast(1)
+                    endOffset -= 1
+                }
+                if (url.isEmpty()) continue
+
+                val spanStart = lineStart + match.range.first
+                val spanEnd = lineStart + endOffset
+                val targetUrl = url
+                ssb.setSpan(
+                    object : ClickableSpan() {
+                        override fun onClick(widget: View) {
+                            openUrlPreferApp(targetUrl)
+                        }
+
+                        override fun updateDrawState(ds: TextPaint) {
+                            ds.color = palette.link
+                            ds.isUnderlineText = true
+                        }
+                    },
+                    spanStart,
+                    spanEnd,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+            }
+        }
+        return ssb
+    }
+
     private inner class NotesAdapter : BaseAdapter() {
         override fun getCount(): Int = displayNotes.size
         override fun getItem(position: Int): NoteItem = displayNotes[position]
@@ -651,25 +857,28 @@ class MainActivity : Activity() {
             val metaRow = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, 0, 0, dp(6))
+                setPadding(0, 0, 0, dp(8))
             }
 
-            val timeView = TextView(this@MainActivity).apply {
-                text = if (item.isPending) {
-                    "Pending · Will sync online"
-                } else {
-                    formatTimestamp(item.createdAtMillis)
+            val infoBtn = smallActionBtn("i", palette.surfaceAlt, palette.muted) {
+                showNoteInfoDialog(item)
+            }
+            metaRow.addView(infoBtn)
+
+            if (item.isPending) {
+                metaRow.addView(space(dp(6)))
+                val pendingTag = TextView(this@MainActivity).apply {
+                    text = "Pending"
+                    textSize = 11f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(0xFFD97706.toInt())
                 }
-                textSize = 11.5f
-                typeface = Typeface.MONOSPACE
-                setTextColor(if (item.isPending) 0xFFD97706.toInt() else palette.muted)
+                metaRow.addView(pendingTag)
             }
 
             val rowSpacer = View(this@MainActivity).apply {
                 layoutParams = LinearLayout.LayoutParams(0, 0, 1f)
             }
-
-            metaRow.addView(timeView)
             metaRow.addView(rowSpacer)
 
             val isEditing = editingNoteId == item.id
@@ -819,16 +1028,15 @@ class MainActivity : Activity() {
                 val isExpanded = expandedNoteIds.contains(item.id)
 
                 val bodyView = TextView(this@MainActivity).apply {
-                    text = item.text
+                    text = buildFormattedNoteBody(item.text)
                     textSize = 14.5f
                     setTextColor(palette.text)
-                    setLinkTextColor(palette.link)
                     setLineSpacing(dp(3).toFloat(), 1f)
+                    highlightColor = Color.TRANSPARENT
                     if (isLong && !isExpanded) {
                         maxLines = 4
                         ellipsize = TextUtils.TruncateAt.END
                     }
-                    Linkify.addLinks(this, Linkify.WEB_URLS)
                     movementMethod = LinkMovementMethod.getInstance()
                 }
                 card.addView(bodyView)
@@ -991,18 +1199,11 @@ class MainActivity : Activity() {
         imm.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
     }
 
-    private fun formatTimestamp(millis: Long): String {
-        val diffSec = ((System.currentTimeMillis() - millis) / 1000L).coerceAtLeast(0L)
-        val exact = SimpleDateFormat("MMM d · h:mm a", Locale.getDefault()).format(Date(millis))
-        return when {
-            diffSec < 60 -> "Just now · $exact"
-            diffSec < 3600 -> "${diffSec / 60}m ago · $exact"
-            diffSec < 86400 -> "${diffSec / 3600}h ago · $exact"
-            else -> exact
-        }
-    }
+    private fun formatExactTime(millis: Long): String =
+        SimpleDateFormat("MMM d, yyyy · h:mm a", Locale.getDefault()).format(Date(millis))
 
     companion object {
         private const val POLL_INTERVAL_MS = 5_000L
+        private val URL_REGEX = Regex("""https?://[^\s<>"']+""", RegexOption.IGNORE_CASE)
     }
 }

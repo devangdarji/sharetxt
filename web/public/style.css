@@ -42,6 +42,28 @@
   --ring: rgba(250, 250, 250, 0.14);
 }
 
+[data-theme="amoled"] {
+  --bg: #000000;
+  --surface: #0a0a0c;
+  --surface-2: #16161b;
+  --text: #fafafa;
+  --text-2: #e4e4e7;
+  --muted: #8e8e98;
+  --border: #1e1e24;
+  --border-strong: #2e2e38;
+  --accent: #fafafa;
+  --accent-text: #000000;
+  --accent-hover: #e4e4e7;
+  --link: #60a5fa;
+  --ok: #4ade80;
+  --warn: #fbbf24;
+  --danger: #f87171;
+  --danger-bg: rgba(248, 113, 113, 0.14);
+  --shadow-sm: none;
+  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.85);
+  --ring: rgba(250, 250, 250, 0.16);
+}
+
 * {
   box-sizing: border-box;
 }
@@ -521,15 +543,28 @@ kbd {
 }
 
 .note-ol {
-  margin: 2px 0;
+  margin: 4px 0;
   padding-left: 22px;
   color: var(--text-2);
   font-size: 0.95rem;
 }
 
 .note-ol li {
-  margin: 2px 0;
+  margin: 7px 0;
+  line-height: 1.65;
   word-break: break-word;
+}
+
+.note-info {
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  color: var(--muted);
+  line-height: 1.5;
 }
 
 .note-content a,
