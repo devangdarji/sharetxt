@@ -41,11 +41,13 @@ const errorBanner = document.getElementById("error-banner");
 const notesCount = document.getElementById("notes-count");
 const notesList = document.getElementById("notes-list");
 const emptyState = document.getElementById("empty-state");
+const goTopBtn = document.getElementById("go-top-btn");
 const toastEl = document.getElementById("toast");
 
 let unsubscribe = null;
 let currentWorkspaceId = "";
 let allNotes = [];
+const expandedNoteIds = new Set();
 let editingNoteId = null;
 let hasSnapshotError = false;
 let toastTimer = null;
@@ -119,8 +121,10 @@ function lockWorkspace() {
   }
   currentWorkspaceId = "";
   allNotes = [];
+  expandedNoteIds.clear();
   editingNoteId = null;
   hasSnapshotError = false;
+  goTopBtn.classList.add("hidden");
   keyInput.value = "";
   keyInput.type = "password";
   toggleKeyBtn.textContent = "Show";
@@ -435,10 +439,32 @@ function createNoteElement(note) {
   }
 
   if (note.text) {
+    const isLong = note.text.length > 260 || note.text.split("\n").length > 5;
+    const isExpanded = expandedNoteIds.has(note.id);
+
     const content = document.createElement("div");
-    content.className = "note-content";
+    content.className =
+      isLong && !isExpanded
+        ? "note-content note-content--collapsed"
+        : "note-content";
     renderNoteContent(content, note.text);
     article.appendChild(content);
+
+    if (isLong) {
+      const moreBtn = document.createElement("button");
+      moreBtn.type = "button";
+      moreBtn.className = "mini-btn view-more-btn";
+      moreBtn.textContent = isExpanded ? "Show less" : "View more";
+      moreBtn.addEventListener("click", () => {
+        if (expandedNoteIds.has(note.id)) {
+          expandedNoteIds.delete(note.id);
+        } else {
+          expandedNoteIds.add(note.id);
+        }
+        renderNotes();
+      });
+      article.appendChild(moreBtn);
+    }
   }
 
   return article;
@@ -586,6 +612,17 @@ noteInput.addEventListener("keydown", (e) => {
 
 listBtn.addEventListener("click", () => insertNumberedStart(noteInput));
 searchInput.addEventListener("input", renderNotes);
+goTopBtn.addEventListener("click", () => {
+  window.scrollTo({ top: 0, behavior: "smooth" });
+  setTimeout(() => noteInput.focus(), 250);
+});
+window.addEventListener("scroll", () => {
+  if (!currentWorkspaceId) {
+    goTopBtn.classList.add("hidden");
+    return;
+  }
+  goTopBtn.classList.toggle("hidden", window.scrollY < 180);
+});
 window.addEventListener("online", updateSyncBanner);
 window.addEventListener("offline", updateSyncBanner);
 

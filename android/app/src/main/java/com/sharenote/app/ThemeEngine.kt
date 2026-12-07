@@ -28,7 +28,11 @@ object ThemeEngine {
         val isDark = nightMask == Configuration.UI_MODE_NIGHT_YES
 
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            resolveDynamic(context, isDark)
+            try {
+                resolveDynamic(context, isDark)
+            } catch (_: Exception) {
+                resolveFallback(isDark)
+            }
         } else {
             resolveFallback(isDark)
         }

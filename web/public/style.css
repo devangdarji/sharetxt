@@ -507,6 +507,19 @@ kbd {
   gap: 4px;
 }
 
+.note-content--collapsed {
+  max-height: 7.4em;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, #000 68%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 68%, transparent 100%);
+}
+
+.view-more-btn {
+  margin-top: 8px;
+  color: var(--link);
+  border-color: var(--border);
+}
+
 .note-ol {
   margin: 2px 0;
   padding-left: 22px;
@@ -583,6 +596,30 @@ kbd {
   background: var(--danger-bg);
   font-size: 0.84rem;
   margin-bottom: 12px;
+}
+
+.go-top-btn {
+  position: fixed;
+  right: 20px;
+  bottom: 24px;
+  z-index: 40;
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--accent);
+  color: var(--accent-text);
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  padding: 9px 15px;
+  border-radius: 999px;
+  box-shadow: var(--shadow-md);
+  cursor: pointer;
+  transition: transform 0.12s, background 0.15s;
+}
+
+.go-top-btn:hover {
+  background: var(--accent-hover);
+  transform: translateY(-1px);
 }
 
 .toast {

@@ -15,6 +15,7 @@ import android.os.Handler
 import android.os.Looper
 import android.text.Editable
 import android.text.InputType
+import android.text.TextUtils
 import android.text.TextWatcher
 import android.text.method.LinkMovementMethod
 import android.text.util.Linkify
@@ -25,6 +26,7 @@ import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.inputmethod.InputMethodManager
+import android.widget.AbsListView
 import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.EditText
@@ -72,11 +74,13 @@ class MainActivity : Activity() {
     private var currentWorkspaceId: String = ""
     private var remoteNotes: List<NoteItem> = emptyList()
     private var displayNotes: List<NoteItem> = emptyList()
+    private val expandedNoteIds = HashSet<String>()
     private var armedDeleteId: String? = null
     private var editingNoteId: String? = null
     private var callbackRegistered = false
 
     private var syncStatusView: TextView? = null
+    private var addNoteHeaderBtn: Button? = null
     private var countView: TextView? = null
     private var errorView: TextView? = null
     private var emptyView: TextView? = null
@@ -86,7 +90,6 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         palette = ThemeEngine.resolve(this)
         connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        configureSystemBars()
 
         rootView = FrameLayout(this).apply {
             setBackgroundColor(palette.bg)
@@ -109,6 +112,7 @@ class MainActivity : Activity() {
             }
         }
         setContentView(rootView)
+        configureSystemBars()
 
         currentWorkspaceId = WorkspaceConfig.get(this)
         if (currentWorkspaceId.isNotEmpty()) {
@@ -302,9 +306,10 @@ class MainActivity : Activity() {
     private fun buildFeedView(): View {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(8))
+            setPadding(dp(16), dp(12), dp(16), 0)
         }
 
+        // Fixed slim header bar
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -337,27 +342,24 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, 0, 1f)
         }
 
-        val refreshBtn = pillButton("Sync", palette.surface, palette.text, palette.border) {
-            refreshNotes(silent = false)
+        val listView = ListView(this).apply {
+            setDivider(null)
+            dividerHeight = dp(10)
+            isVerticalScrollBarEnabled = false
+            clipToPadding = false
+            setPadding(0, 0, 0, dp(24))
         }
 
-        val lockBtn = pillButton("Lock", palette.surfaceAlt, palette.text, palette.border) {
-            WorkspaceConfig.clear(this)
-            currentWorkspaceId = ""
-            remoteNotes = emptyList()
-            displayNotes = emptyList()
-            editingNoteId = null
-            armedDeleteId = null
-            renderCurrentScreen()
+        val headerContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = AbsListView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setPadding(0, 0, 0, dp(10))
         }
 
-        topBar.addView(titleCol)
-        topBar.addView(topSpacer)
-        topBar.addView(refreshBtn)
-        topBar.addView(space(dp(6)))
-        topBar.addView(lockBtn)
-
-        // Composer Card with optional Title + Body
+        // Composer Card inside scrollable ListView header
         val composer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = roundedBox(palette.surface, palette.border, dp(16), dp(1))
@@ -474,20 +476,71 @@ class MainActivity : Activity() {
         }
         emptyView = empty
 
-        val adapter = NotesAdapter()
-        notesAdapter = adapter
-        val listView = ListView(this).apply {
-            this.adapter = adapter
-            setDivider(null)
-            dividerHeight = dp(10)
-            isVerticalScrollBarEnabled = false
+        headerContainer.addView(composer)
+        headerContainer.addView(space(dp(10)))
+        headerContainer.addView(errBanner)
+        headerContainer.addView(empty)
+
+        val addBtnHeader = pillButton("Add note", palette.accent, palette.onAccent, Color.TRANSPARENT) {
+            listView.smoothScrollToPositionFromTop(0, 0, 250)
+            mainHandler.postDelayed({
+                noteInput.requestFocus()
+                showKeyboard(noteInput)
+            }, 260)
+        }.apply {
+            visibility = View.GONE
+        }
+        addNoteHeaderBtn = addBtnHeader
+
+        val refreshBtn = pillButton("Sync", palette.surface, palette.text, palette.border) {
+            refreshNotes(silent = false)
         }
 
+        val lockBtn = pillButton("Lock", palette.surfaceAlt, palette.text, palette.border) {
+            WorkspaceConfig.clear(this)
+            currentWorkspaceId = ""
+            remoteNotes = emptyList()
+            displayNotes = emptyList()
+            expandedNoteIds.clear()
+            editingNoteId = null
+            armedDeleteId = null
+            renderCurrentScreen()
+        }
+
+        topBar.addView(titleCol)
+        topBar.addView(topSpacer)
+        topBar.addView(addBtnHeader)
+        topBar.addView(space(dp(6)))
+        topBar.addView(refreshBtn)
+        topBar.addView(space(dp(6)))
+        topBar.addView(lockBtn)
+
+        listView.addHeaderView(headerContainer, null, false)
+        val adapter = NotesAdapter()
+        notesAdapter = adapter
+        listView.adapter = adapter
+
+        listView.setOnScrollListener(object : AbsListView.OnScrollListener {
+            override fun onScrollStateChanged(view: AbsListView?, scrollState: Int) = Unit
+
+            override fun onScroll(
+                view: AbsListView?,
+                firstVisibleItem: Int,
+                visibleItemCount: Int,
+                totalItemCount: Int,
+            ) {
+                val composerVanished = if (firstVisibleItem > 0) {
+                    true
+                } else if (view != null && view.childCount > 0) {
+                    composer.bottom + view.getChildAt(0).top <= dp(12)
+                } else {
+                    false
+                }
+                addNoteHeaderBtn?.visibility = if (composerVanished) View.VISIBLE else View.GONE
+            }
+        })
+
         root.addView(topBar)
-        root.addView(composer)
-        root.addView(space(dp(10)))
-        root.addView(errBanner)
-        root.addView(empty)
         root.addView(
             listView,
             LinearLayout.LayoutParams(
@@ -762,16 +815,46 @@ class MainActivity : Activity() {
             }
 
             if (item.text.isNotEmpty()) {
+                val isLong = item.text.length > 220 || item.text.count { it == '\n' } >= 4
+                val isExpanded = expandedNoteIds.contains(item.id)
+
                 val bodyView = TextView(this@MainActivity).apply {
                     text = item.text
                     textSize = 14.5f
                     setTextColor(palette.text)
                     setLinkTextColor(palette.link)
                     setLineSpacing(dp(3).toFloat(), 1f)
+                    if (isLong && !isExpanded) {
+                        maxLines = 4
+                        ellipsize = TextUtils.TruncateAt.END
+                    }
                     Linkify.addLinks(this, Linkify.WEB_URLS)
                     movementMethod = LinkMovementMethod.getInstance()
                 }
                 card.addView(bodyView)
+
+                if (isLong) {
+                    val toggleBtn = smallActionBtn(
+                        if (isExpanded) "Show less" else "View more",
+                        palette.surfaceAlt,
+                        palette.link
+                    ) {
+                        if (isExpanded) {
+                            expandedNoteIds.remove(item.id)
+                        } else {
+                            expandedNoteIds.add(item.id)
+                        }
+                        notifyDataSetChanged()
+                    }.apply {
+                        val lp = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        )
+                        lp.topMargin = dp(8)
+                        layoutParams = lp
+                    }
+                    card.addView(toggleBtn)
+                }
             }
 
             return card
@@ -788,7 +871,7 @@ class MainActivity : Activity() {
         return Button(this).apply {
             text = label
             isAllCaps = false
-            textSize = 13f
+            textSize = 12.5f
             setTypeface(null, Typeface.BOLD)
             setTextColor(fgColor)
             background = roundedBox(bgColor, borderColor, dp(10), if (borderColor == Color.TRANSPARENT) 0 else dp(1))
@@ -797,7 +880,7 @@ class MainActivity : Activity() {
             minWidth = 0
             minimumWidth = 0
             stateListAnimator = null
-            setPadding(dp(12), dp(7), dp(12), dp(7))
+            setPadding(dp(11), dp(7), dp(11), dp(7))
             setOnClickListener { onClick(this) }
         }
     }
@@ -901,6 +984,11 @@ class MainActivity : Activity() {
     private fun hideKeyboard(view: View) {
         val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
         imm.hideSoftInputFromWindow(view.windowToken, 0)
+    }
+
+    private fun showKeyboard(view: View) {
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        imm.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
     }
 
     private fun formatTimestamp(millis: Long): String {
