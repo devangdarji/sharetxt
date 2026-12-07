@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sharetxt</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div class="bg-glow" aria-hidden="true"></div>
+
+  <div class="container">
+    <header class="header">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+            <polyline points="14 2 14 8 20 8" />
+            <line x1="16" y1="13" x2="8" y2="13" />
+            <line x1="16" y1="17" x2="8" y2="17" />
+          </svg>
+        </div>
+        <div>
+          <h1>Sharetxt</h1>
+        </div>
+        <span id="status-badge" class="status status--idle">
+          <span class="status-dot"></span>
+          <span class="status-label">Locked</span>
+        </span>
+      </div>
+
+      <div class="header-actions">
+        <button id="lock-btn" class="btn btn--ghost hidden" type="button" title="Lock & clear session">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+            <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+          </svg>
+          <span>Lock</span>
+        </button>
+        <button id="theme-btn" class="btn btn--ghost" type="button" title="Toggle dark or light mode">
+          Theme
+        </button>
+      </div>
+    </header>
+
+    <section id="key-panel" class="unlock-wrapper" aria-label="Enter access code">
+      <div class="card unlock-card">
+        <div class="unlock-icon" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+            <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+          </svg>
+        </div>
+        <h2>Unlock your notes</h2>
+        <p class="panel-hint">
+          Enter your access code to view and save notes. Nothing is stored in this browser.
+        </p>
+        <form id="key-form" class="key-form">
+          <div class="input-wrap">
+            <input
+              id="key-input"
+              type="password"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="Enter access code..."
+              required
+            />
+            <button id="toggle-key-btn" class="icon-btn" type="button" title="Show or hide code">
+              Show
+            </button>
+          </div>
+          <button class="btn btn--primary btn--lg" type="submit">Open</button>
+        </form>
+      </div>
+    </section>
+
+    <main id="app-main" class="hidden">
+      <form id="note-form" class="card composer">
+        <textarea
+          id="note-input"
+          rows="2"
+          placeholder="Type or paste a note or link..."
+        ></textarea>
+        <div class="composer-bar">
+          <span class="hint">
+            <kbd>Ctrl</kbd> + <kbd>Enter</kbd> to save · Newest on top
+          </span>
+          <button id="save-btn" class="btn btn--primary" type="submit">Save Note</button>
+        </div>
+      </form>
+
+      <div id="error-banner" class="error-banner hidden" role="alert"></div>
+
+      <div class="feed-header">
+        <span id="notes-count" class="notes-count">0 notes</span>
+      </div>
+
+      <section id="notes-list" class="notes-list" aria-live="polite"></section>
+      <div id="empty-state" class="empty-state hidden">
+        <p class="empty-title">Nothing here yet</p>
+        <p class="empty-sub">Share text or a link from Android, or type a note above.</p>
+      </div>
+    </main>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
