@@ -11,23 +11,28 @@ class ShareActivity : Activity() {
         super.onCreate(savedInstanceState)
 
         if (intent?.action == Intent.ACTION_SEND && intent.type?.startsWith("text/plain") == true) {
-            val sharedText = extractSharedText(intent)
+            val (title, text) = extractTitleAndText(intent)
             val workspaceId = WorkspaceConfig.get(applicationContext)
 
             when {
                 workspaceId.isEmpty() -> {
                     Toast.makeText(
                         applicationContext,
-                        "Open Sharenote once to set your Workspace Key",
+                        "Open Sharetxt once to set your access code",
                         Toast.LENGTH_LONG
                     ).show()
                 }
-                sharedText.isEmpty() -> {
+                title.isEmpty() && text.isEmpty() -> {
                     Toast.makeText(applicationContext, "Nothing to save", Toast.LENGTH_SHORT).show()
                 }
                 else -> {
-                    NoteRepository.enqueueSaveNote(applicationContext, sharedText)
-                    Toast.makeText(applicationContext, "Saved!", Toast.LENGTH_SHORT).show()
+                    NoteRepository.queueOfflineNote(applicationContext, workspaceId, title, text)
+                    val msg = if (NoteRepository.isOnline(applicationContext)) {
+                        "Saved!"
+                    } else {
+                        "Saved offline · Will sync when online"
+                    }
+                    Toast.makeText(applicationContext, msg, Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -37,13 +42,13 @@ class ShareActivity : Activity() {
         overridePendingTransition(0, 0)
     }
 
-    private fun extractSharedText(intent: Intent): String {
+    private fun extractTitleAndText(intent: Intent): Pair<String, String> {
         val body = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
         val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim().orEmpty()
         return when {
-            body.isEmpty() -> subject
-            subject.isEmpty() || body.contains(subject, ignoreCase = true) -> body
-            else -> "$subject\n$body"
+            body.isEmpty() -> "" to subject
+            subject.isEmpty() || body.equals(subject, ignoreCase = true) -> "" to body
+            else -> subject to body
         }
     }
 }

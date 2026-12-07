@@ -1,7 +1,7 @@
 <resources>
-    <style name="Theme.Sharenote" parent="android:Theme.DeviceDefault.NoActionBar" />
+    <style name="Theme.Sharetxt" parent="android:Theme.DeviceDefault.NoActionBar" />
 
-    <style name="Theme.Sharenote.Translucent" parent="android:Theme.Translucent.NoTitleBar">
+    <style name="Theme.Sharetxt.Translucent" parent="android:Theme.Translucent.NoTitleBar">
         <item name="android:windowIsTranslucent">true</item>
         <item name="android:windowBackground">@android:color/transparent</item>
         <item name="android:windowNoTitle">true</item>

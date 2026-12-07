@@ -10,34 +10,45 @@ import {
   orderBy,
   query,
   serverTimestamp,
+  updateDoc,
 } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js";
 import { firebaseConfig } from "./firebase-config.js";
 
 const THEME_STORAGE_KEY = "sharenote_theme";
 const URL_REGEX = /(https?:\/\/[^\s<>"']+)/gi;
+const NUMBERED_LINE_REGEX = /^(\s*)(\d{1,3})\.\s+(.*)$/;
+const EMPTY_NUMBERED_LINE_REGEX = /^(\s*)(\d{1,3})\.\s*$/;
 
 const app = initializeApp(firebaseConfig);
 const db = getFirestore(app);
 
-const statusBadge = document.getElementById("status-badge");
-const statusLabel = statusBadge.querySelector(".status-label");
+const syncStatusEl = document.getElementById("sync-status");
 const lockBtn = document.getElementById("lock-btn");
 const themeBtn = document.getElementById("theme-btn");
+const themeLabel = document.getElementById("theme-label");
 const keyPanel = document.getElementById("key-panel");
 const keyForm = document.getElementById("key-form");
 const keyInput = document.getElementById("key-input");
 const toggleKeyBtn = document.getElementById("toggle-key-btn");
 const appMain = document.getElementById("app-main");
 const noteForm = document.getElementById("note-form");
+const titleInput = document.getElementById("title-input");
 const noteInput = document.getElementById("note-input");
+const listBtn = document.getElementById("list-btn");
 const saveBtn = document.getElementById("save-btn");
+const searchInput = document.getElementById("search-input");
 const errorBanner = document.getElementById("error-banner");
 const notesCount = document.getElementById("notes-count");
 const notesList = document.getElementById("notes-list");
 const emptyState = document.getElementById("empty-state");
+const toastEl = document.getElementById("toast");
 
 let unsubscribe = null;
 let currentWorkspaceId = "";
+let allNotes = [];
+let editingNoteId = null;
+let hasSnapshotError = false;
+let toastTimer = null;
 
 function initTheme() {
   const saved = localStorage.getItem(THEME_STORAGE_KEY);
@@ -48,12 +59,47 @@ function initTheme() {
 function applyTheme(theme) {
   document.documentElement.setAttribute("data-theme", theme);
   localStorage.setItem(THEME_STORAGE_KEY, theme);
-  themeBtn.textContent = theme === "dark" ? "Light" : "Dark";
+  themeLabel.textContent = theme === "dark" ? "Light" : "Dark";
 }
 
-function setStatus(text, variant = "idle") {
-  statusLabel.textContent = text;
-  statusBadge.className = `status status--${variant}`;
+function showToast(message) {
+  clearTimeout(toastTimer);
+  toastEl.textContent = message;
+  toastEl.classList.remove("hidden");
+  toastTimer = setTimeout(() => {
+    toastEl.classList.add("hidden");
+  }, 1800);
+}
+
+function setSyncStatus(text, variant = "idle") {
+  syncStatusEl.textContent = text;
+  syncStatusEl.className = `sync-text sync-text--${variant}`;
+}
+
+function updateSyncBanner() {
+  if (!currentWorkspaceId) {
+    setSyncStatus("Locked", "idle");
+    return;
+  }
+  const hasPending = allNotes.some((n) => n.pending);
+  if (!navigator.onLine) {
+    setSyncStatus(
+      hasPending
+        ? "Offline · Will sync once online"
+        : "Offline · Not synced",
+      "pending"
+    );
+    return;
+  }
+  if (hasSnapshotError) {
+    setSyncStatus("Not synced · Error", "error");
+    return;
+  }
+  if (hasPending) {
+    setSyncStatus("Syncing...", "pending");
+    return;
+  }
+  setSyncStatus("Synced", "synced");
 }
 
 function showError(message) {
@@ -72,10 +118,15 @@ function lockWorkspace() {
     unsubscribe = null;
   }
   currentWorkspaceId = "";
+  allNotes = [];
+  editingNoteId = null;
+  hasSnapshotError = false;
   keyInput.value = "";
   keyInput.type = "password";
   toggleKeyBtn.textContent = "Show";
+  titleInput.value = "";
   noteInput.value = "";
+  searchInput.value = "";
   notesCount.textContent = "0 notes";
   notesList.replaceChildren();
   emptyState.classList.add("hidden");
@@ -83,21 +134,26 @@ function lockWorkspace() {
   appMain.classList.add("hidden");
   lockBtn.classList.add("hidden");
   keyPanel.classList.remove("hidden");
-  setStatus("Locked", "idle");
+  updateSyncBanner();
   keyInput.focus();
 }
 
-function formatTimestamp(ts) {
-  if (!ts || typeof ts.toDate !== "function") {
-    return "Just now...";
+function formatTimestamp(ts, pending) {
+  if (pending || !ts || typeof ts.toDate !== "function") {
+    return pending ? "Pending sync (will sync once online)" : "Just now";
   }
-  return ts.toDate().toLocaleString(undefined, {
+  const date = ts.toDate();
+  const diffSec = Math.floor((Date.now() - date.getTime()) / 1000);
+  const exact = date.toLocaleString(undefined, {
     month: "short",
     day: "numeric",
-    year: "numeric",
     hour: "numeric",
     minute: "2-digit",
   });
+  if (diffSec < 60) return `Just now · ${exact}`;
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago · ${exact}`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago · ${exact}`;
+  return exact;
 }
 
 function renderLinkifiedText(container, text) {
@@ -137,82 +193,282 @@ function renderLinkifiedText(container, text) {
   }
 }
 
-function createNoteElement(noteId, data) {
-  const article = document.createElement("article");
-  article.className = "note-item";
+function renderNoteContent(container, text) {
+  const lines = text.split("\n");
+  let currentList = null;
+  let plainLines = [];
 
-  const meta = document.createElement("div");
-  meta.className = "note-meta";
+  const flushPlain = () => {
+    if (plainLines.length === 0) return;
+    const p = document.createElement("p");
+    p.className = "note-text";
+    renderLinkifiedText(p, plainLines.join("\n"));
+    container.appendChild(p);
+    plainLines = [];
+  };
+
+  const flushList = () => {
+    if (!currentList) return;
+    container.appendChild(currentList);
+    currentList = null;
+  };
+
+  lines.forEach((line) => {
+    const match = NUMBERED_LINE_REGEX.exec(line);
+    if (match) {
+      flushPlain();
+      const num = parseInt(match[2], 10);
+      if (!currentList) {
+        currentList = document.createElement("ol");
+        currentList.className = "note-ol";
+        currentList.start = num;
+      }
+      const li = document.createElement("li");
+      li.value = num;
+      renderLinkifiedText(li, match[3]);
+      currentList.appendChild(li);
+    } else {
+      flushList();
+      plainLines.push(line);
+    }
+  });
+
+  flushList();
+  flushPlain();
+}
+
+function handleNumberedEnter(textarea, e) {
+  if (e.key !== "Enter" || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) {
+    return;
+  }
+  const pos = textarea.selectionStart;
+  if (pos !== textarea.selectionEnd) return;
+
+  const value = textarea.value;
+  const lineStart = value.lastIndexOf("\n", pos - 1) + 1;
+  const lineEndIdx = value.indexOf("\n", pos);
+  const lineEnd = lineEndIdx === -1 ? value.length : lineEndIdx;
+  const currentLine = value.slice(lineStart, lineEnd);
+
+  const emptyMatch = EMPTY_NUMBERED_LINE_REGEX.exec(currentLine);
+  if (emptyMatch && pos === lineEnd) {
+    e.preventDefault();
+    textarea.value = value.slice(0, lineStart) + value.slice(lineEnd);
+    textarea.selectionStart = textarea.selectionEnd = lineStart;
+    return;
+  }
+
+  const itemMatch = NUMBERED_LINE_REGEX.exec(currentLine);
+  if (itemMatch) {
+    e.preventDefault();
+    const indent = itemMatch[1];
+    const nextNum = parseInt(itemMatch[2], 10) + 1;
+    const insertion = `\n${indent}${nextNum}. `;
+    textarea.value = value.slice(0, pos) + insertion + value.slice(pos);
+    textarea.selectionStart = textarea.selectionEnd = pos + insertion.length;
+  }
+}
+
+function insertNumberedStart(textarea) {
+  const value = textarea.value;
+  const pos = textarea.selectionStart ?? value.length;
+  const lineStart = value.lastIndexOf("\n", pos - 1) + 1;
+  const linePrefix = value.slice(lineStart, pos);
+
+  if (linePrefix.trim().length === 0) {
+    const prefix = "1. ";
+    textarea.value = value.slice(0, pos) + prefix + value.slice(pos);
+    textarea.selectionStart = textarea.selectionEnd = pos + prefix.length;
+  } else {
+    const lines = value.split("\n");
+    const hasNumbers = lines.every((l) => !l.trim() || /^\d+\.\s/.test(l));
+    if (!hasNumbers) {
+      let n = 1;
+      textarea.value = lines
+        .map((l) => (l.trim() ? `${n++}. ${l}` : l))
+        .join("\n");
+    }
+  }
+  textarea.focus();
+}
+
+function createNoteElement(note) {
+  const article = document.createElement("article");
+  article.className = "note-card";
+
+  const head = document.createElement("div");
+  head.className = "note-head";
 
   const time = document.createElement("span");
-  time.className = "note-time";
-  time.textContent = formatTimestamp(data.createdAt);
+  time.className = note.pending ? "note-time note-pending" : "note-time";
+  time.textContent = formatTimestamp(note.createdAt, note.pending);
 
   const actions = document.createElement("div");
   actions.className = "note-actions";
 
-  const copyBtn = document.createElement("button");
-  copyBtn.type = "button";
-  copyBtn.className = "btn btn--small";
-  copyBtn.textContent = "Copy";
-  copyBtn.addEventListener("click", async () => {
-    try {
-      await navigator.clipboard.writeText(data.text || "");
-      copyBtn.textContent = "Copied";
-      copyBtn.classList.add("btn--copied");
-      setTimeout(() => {
-        copyBtn.textContent = "Copy";
-        copyBtn.classList.remove("btn--copied");
-      }, 1500);
-    } catch {
-      showError("Clipboard permission denied.");
-    }
-  });
+  const isEditing = editingNoteId === note.id;
 
-  const deleteBtn = document.createElement("button");
-  deleteBtn.type = "button";
-  deleteBtn.className = "btn btn--small";
-  deleteBtn.textContent = "Delete";
-  let confirmTimer = null;
-  let armed = false;
+  if (!isEditing) {
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "mini-btn";
+    copyBtn.textContent = "Copy";
+    copyBtn.addEventListener("click", async () => {
+      const fullText = note.title ? `${note.title}\n${note.text}` : note.text;
+      try {
+        await navigator.clipboard.writeText(fullText);
+        showToast("Copied to clipboard");
+      } catch {
+        showError("Clipboard permission denied.");
+      }
+    });
 
-  deleteBtn.addEventListener("click", async () => {
-    if (!armed) {
-      armed = true;
-      deleteBtn.textContent = "Confirm?";
-      deleteBtn.classList.add("btn--danger");
-      confirmTimer = setTimeout(() => {
-        armed = false;
-        deleteBtn.textContent = "Delete";
-        deleteBtn.classList.remove("btn--danger");
-      }, 3000);
-      return;
-    }
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "mini-btn";
+    editBtn.textContent = "Edit";
+    editBtn.addEventListener("click", () => {
+      editingNoteId = note.id;
+      renderNotes();
+    });
 
-    clearTimeout(confirmTimer);
-    deleteBtn.disabled = true;
-    try {
-      await deleteDoc(
-        doc(db, "workspaces", currentWorkspaceId, "notes", noteId)
-      );
-    } catch (err) {
-      showError(`Delete failed: ${err.message}`);
-      deleteBtn.disabled = false;
-    }
-  });
+    const deleteBtn = document.createElement("button");
+    deleteBtn.type = "button";
+    deleteBtn.className = "mini-btn";
+    deleteBtn.textContent = "Delete";
+    let confirmTimer = null;
+    let armed = false;
 
-  actions.appendChild(copyBtn);
-  actions.appendChild(deleteBtn);
-  meta.appendChild(time);
-  meta.appendChild(actions);
+    deleteBtn.addEventListener("click", () => {
+      if (!armed) {
+        armed = true;
+        deleteBtn.textContent = "Confirm?";
+        deleteBtn.classList.add("mini-btn--danger");
+        confirmTimer = setTimeout(() => {
+          armed = false;
+          deleteBtn.textContent = "Delete";
+          deleteBtn.classList.remove("mini-btn--danger");
+        }, 3000);
+        return;
+      }
 
-  const body = document.createElement("p");
-  body.className = "note-body";
-  renderLinkifiedText(body, data.text || "");
+      clearTimeout(confirmTimer);
+      deleteBtn.disabled = true;
+      deleteDoc(doc(db, "workspaces", currentWorkspaceId, "notes", note.id))
+        .then(() => showToast("Note deleted"))
+        .catch((err) => {
+          showError(`Delete failed: ${err.message}`);
+          deleteBtn.disabled = false;
+        });
+    });
 
-  article.appendChild(meta);
-  article.appendChild(body);
+    actions.appendChild(copyBtn);
+    actions.appendChild(editBtn);
+    actions.appendChild(deleteBtn);
+  }
+
+  head.appendChild(time);
+  head.appendChild(actions);
+  article.appendChild(head);
+
+  if (isEditing) {
+    const editBox = document.createElement("div");
+    editBox.className = "edit-box";
+
+    const editTitle = document.createElement("input");
+    editTitle.type = "text";
+    editTitle.className = "edit-title";
+    editTitle.placeholder = "Title (optional)";
+    editTitle.value = note.title;
+
+    const editArea = document.createElement("textarea");
+    editArea.className = "edit-textarea";
+    editArea.placeholder = "Note text or link...";
+    editArea.value = note.text;
+    editArea.addEventListener("keydown", (e) => handleNumberedEnter(editArea, e));
+
+    const editActions = document.createElement("div");
+    editActions.className = "edit-actions";
+
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "mini-btn";
+    cancelBtn.textContent = "Cancel";
+    cancelBtn.addEventListener("click", () => {
+      editingNoteId = null;
+      renderNotes();
+    });
+
+    const updateBtn = document.createElement("button");
+    updateBtn.type = "button";
+    updateBtn.className = "mini-btn mini-btn--primary";
+    updateBtn.textContent = "Save";
+    updateBtn.addEventListener("click", () => {
+      const nextTitle = editTitle.value.trim();
+      const nextText = editArea.value.trim();
+      if (!nextText && !nextTitle) return;
+
+      editingNoteId = null;
+      updateDoc(doc(db, "workspaces", currentWorkspaceId, "notes", note.id), {
+        title: nextTitle,
+        text: nextText,
+        updatedAt: serverTimestamp(),
+      })
+        .then(() => showToast(navigator.onLine ? "Updated" : "Updated offline · Will sync"))
+        .catch((err) => showError(`Update failed: ${err.message}`));
+    });
+
+    editActions.appendChild(cancelBtn);
+    editActions.appendChild(updateBtn);
+    editBox.appendChild(editTitle);
+    editBox.appendChild(editArea);
+    editBox.appendChild(editActions);
+    article.appendChild(editBox);
+    return article;
+  }
+
+  if (note.title) {
+    const titleEl = document.createElement("h3");
+    titleEl.className = "note-title";
+    titleEl.textContent = note.title;
+    article.appendChild(titleEl);
+  }
+
+  if (note.text) {
+    const content = document.createElement("div");
+    content.className = "note-content";
+    renderNoteContent(content, note.text);
+    article.appendChild(content);
+  }
+
   return article;
+}
+
+function renderNotes() {
+  const filter = searchInput.value.trim().toLowerCase();
+  const visible = filter
+    ? allNotes.filter(
+        (n) =>
+          n.title.toLowerCase().includes(filter) ||
+          n.text.toLowerCase().includes(filter)
+      )
+    : allNotes;
+
+  notesCount.textContent =
+    visible.length === 1 ? "1 note" : `${visible.length} notes`;
+  notesList.replaceChildren();
+
+  if (visible.length === 0) {
+    emptyState.classList.remove("hidden");
+    return;
+  }
+
+  emptyState.classList.add("hidden");
+  const fragment = document.createDocumentFragment();
+  visible.forEach((note) => {
+    fragment.appendChild(createNoteElement(note));
+  });
+  notesList.appendChild(fragment);
 }
 
 function connectWorkspace(workspaceId) {
@@ -222,12 +478,14 @@ function connectWorkspace(workspaceId) {
   }
 
   currentWorkspaceId = workspaceId;
+  editingNoteId = null;
+  hasSnapshotError = false;
   keyInput.value = "";
   keyPanel.classList.add("hidden");
   appMain.classList.remove("hidden");
   lockBtn.classList.remove("hidden");
   showError("");
-  setStatus("Syncing...", "idle");
+  setSyncStatus(navigator.onLine ? "Syncing..." : "Offline · Not synced", "pending");
 
   const notesQuery = query(
     collection(db, "workspaces", workspaceId, "notes"),
@@ -237,51 +495,57 @@ function connectWorkspace(workspaceId) {
 
   unsubscribe = onSnapshot(
     notesQuery,
+    { includeMetadataChanges: true },
     (snapshot) => {
-      setStatus("Live", "live");
+      hasSnapshotError = false;
       showError("");
-      notesList.replaceChildren();
-
-      const count = snapshot.size;
-      notesCount.textContent = count === 1 ? "1 note" : `${count} notes`;
-
-      if (snapshot.empty) {
-        emptyState.classList.remove("hidden");
-        return;
-      }
-
-      emptyState.classList.add("hidden");
-      const fragment = document.createDocumentFragment();
-      snapshot.forEach((docSnap) => {
-        fragment.appendChild(createNoteElement(docSnap.id, docSnap.data()));
+      allNotes = snapshot.docs.map((docSnap) => {
+        const d = docSnap.data();
+        return {
+          id: docSnap.id,
+          title: d.title || "",
+          text: d.text || "",
+          createdAt: d.createdAt || null,
+          pending: docSnap.metadata.hasPendingWrites,
+        };
       });
-      notesList.appendChild(fragment);
+      updateSyncBanner();
+      renderNotes();
     },
     (err) => {
-      setStatus("Error", "error");
+      hasSnapshotError = true;
+      updateSyncBanner();
       showError(`Firestore error: ${err.message}`);
     }
   );
 }
 
-async function saveManualNote() {
+function saveManualNote() {
+  const title = titleInput.value.trim();
   const text = noteInput.value.trim();
-  if (!text || !currentWorkspaceId) return;
+  if ((!text && !title) || !currentWorkspaceId) return;
 
-  saveBtn.disabled = true;
+  titleInput.value = "";
+  noteInput.value = "";
   showError("");
-  try {
-    await addDoc(collection(db, "workspaces", currentWorkspaceId, "notes"), {
-      text,
-      createdAt: serverTimestamp(),
-    });
-    noteInput.value = "";
-  } catch (err) {
-    showError(`Save failed: ${err.message}`);
-  } finally {
-    saveBtn.disabled = false;
-    noteInput.focus();
+
+  if (!navigator.onLine) {
+    showToast("Saved offline · Will sync once online");
   }
+
+  addDoc(collection(db, "workspaces", currentWorkspaceId, "notes"), {
+    title,
+    text,
+    createdAt: serverTimestamp(),
+  })
+    .then(() => {
+      if (navigator.onLine) showToast("Synced");
+    })
+    .catch((err) => {
+      showError(`Save failed: ${err.message}`);
+    });
+
+  noteInput.focus();
 }
 
 themeBtn.addEventListener("click", () => {
@@ -315,8 +579,15 @@ noteInput.addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
     e.preventDefault();
     saveManualNote();
+    return;
   }
+  handleNumberedEnter(noteInput, e);
 });
+
+listBtn.addEventListener("click", () => insertNumberedStart(noteInput));
+searchInput.addEventListener("input", renderNotes);
+window.addEventListener("online", updateSyncBanner);
+window.addEventListener("offline", updateSyncBanner);
 
 initTheme();
 keyInput.focus();

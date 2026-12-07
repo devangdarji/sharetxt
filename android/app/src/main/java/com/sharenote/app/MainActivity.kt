@@ -1,660 +1,920 @@
 package com.sharenote.app
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.ConnectivityManager
+import android.net.Network
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
+import android.text.method.LinkMovementMethod
+import android.text.util.Linkify
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.inputmethod.InputMethodManager
+import android.widget.BaseAdapter
+import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.TextView
 import android.widget.Toast
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.LinkAnnotation
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextLinkStyles
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.text.withLink
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.google.firebase.Timestamp
 import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
-private val URL_REGEX = Regex("""https?://[^\s<>"']+""", RegexOption.IGNORE_CASE)
+class MainActivity : Activity() {
 
-private val LightColors = lightColorScheme(
-    primary = Color(0xFF2563EB),
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFDBEAFE),
-    onPrimaryContainer = Color(0xFF1E3A8A),
-    background = Color(0xFFF4F6FB),
-    onBackground = Color(0xFF0F172A),
-    surface = Color(0xFFFFFFFF),
-    onSurface = Color(0xFF0F172A),
-    surfaceVariant = Color(0xFFF1F5F9),
-    onSurfaceVariant = Color(0xFF64748B),
-    outlineVariant = Color(0xFFE2E8F0),
-    error = Color(0xFFDC2626),
-)
+    private lateinit var palette: ThemePalette
+    private lateinit var rootView: FrameLayout
+    private lateinit var connectivityManager: ConnectivityManager
 
-private val DarkColors = darkColorScheme(
-    primary = Color(0xFF3B82F6),
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFF1E3A8A),
-    onPrimaryContainer = Color(0xFFDBEAFE),
-    background = Color(0xFF090D16),
-    onBackground = Color(0xFFF1F5F9),
-    surface = Color(0xFF111827),
-    onSurface = Color(0xFFF1F5F9),
-    surfaceVariant = Color(0xFF1E293B),
-    onSurfaceVariant = Color(0xFF94A3B8),
-    outlineVariant = Color(0xFF1E293B),
-    error = Color(0xFFF87171),
-)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val pollRunnable = object : Runnable {
+        override fun run() {
+            if (currentWorkspaceId.isNotEmpty()) {
+                refreshNotes(silent = true)
+                mainHandler.postDelayed(this, POLL_INTERVAL_MS)
+            }
+        }
+    }
 
-class MainActivity : ComponentActivity() {
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            mainHandler.post {
+                if (currentWorkspaceId.isNotEmpty()) {
+                    refreshNotes(silent = false)
+                }
+            }
+        }
+
+        override fun onLost(network: Network) {
+            mainHandler.post {
+                updateSyncIndicator(isSyncing = false, hasError = false)
+            }
+        }
+    }
+
+    private var currentWorkspaceId: String = ""
+    private var remoteNotes: List<NoteItem> = emptyList()
+    private var displayNotes: List<NoteItem> = emptyList()
+    private var armedDeleteId: String? = null
+    private var editingNoteId: String? = null
+    private var callbackRegistered = false
+
+    private var syncStatusView: TextView? = null
+    private var countView: TextView? = null
+    private var errorView: TextView? = null
+    private var emptyView: TextView? = null
+    private var notesAdapter: NotesAdapter? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
-        setContent {
-            val dark = isSystemInDarkTheme()
-            MaterialTheme(
-                colorScheme = if (dark) DarkColors else LightColors
-            ) {
-                SharetxtApp()
+        palette = ThemeEngine.resolve(this)
+        connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        configureSystemBars()
+
+        rootView = FrameLayout(this).apply {
+            setBackgroundColor(palette.bg)
+            setOnApplyWindowInsetsListener { view, insets ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val bars = insets.getInsets(
+                        WindowInsets.Type.systemBars() or WindowInsets.Type.ime()
+                    )
+                    view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                } else {
+                    @Suppress("DEPRECATION")
+                    view.setPadding(
+                        insets.systemWindowInsetLeft,
+                        insets.systemWindowInsetTop,
+                        insets.systemWindowInsetRight,
+                        insets.systemWindowInsetBottom
+                    )
+                }
+                insets
             }
         }
+        setContentView(rootView)
+
+        currentWorkspaceId = WorkspaceConfig.get(this)
+        if (currentWorkspaceId.isNotEmpty()) {
+            remoteNotes = WorkspaceConfig.loadCachedNotes(this, currentWorkspaceId)
+        }
+        renderCurrentScreen()
     }
-}
 
-@Composable
-private fun SharetxtApp() {
-    val context = LocalContext.current
-    var workspaceId by remember { mutableStateOf(WorkspaceConfig.get(context)) }
-    var codeDraft by remember { mutableStateOf("") }
-    var errorText by remember { mutableStateOf<String?>(null) }
+    override fun onResume() {
+        super.onResume()
+        registerNetworkObserver()
+        if (currentWorkspaceId.isNotEmpty()) {
+            rebuildDisplayNotes()
+            refreshNotes(silent = false)
+            mainHandler.removeCallbacks(pollRunnable)
+            mainHandler.postDelayed(pollRunnable, POLL_INTERVAL_MS)
+        }
+    }
 
-    if (workspaceId.isEmpty()) {
-        EnterCodeScreen(
-            codeDraft = codeDraft,
-            onCodeChange = {
-                codeDraft = it
-                errorText = null
-            },
-            errorText = errorText,
-            onSubmit = {
-                val entered = codeDraft.trim()
-                if (entered.isEmpty()) {
-                    errorText = "Enter your access code"
-                } else {
-                    WorkspaceConfig.set(context, entered)
-                    workspaceId = entered
-                    codeDraft = ""
-                    errorText = null
+    override fun onPause() {
+        mainHandler.removeCallbacks(pollRunnable)
+        unregisterNetworkObserver()
+        super.onPause()
+    }
+
+    private fun registerNetworkObserver() {
+        if (callbackRegistered) return
+        try {
+            connectivityManager.registerDefaultNetworkCallback(networkCallback)
+            callbackRegistered = true
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterNetworkObserver() {
+        if (!callbackRegistered) return
+        try {
+            connectivityManager.unregisterNetworkCallback(networkCallback)
+        } catch (_: Exception) {
+        }
+        callbackRegistered = false
+    }
+
+    @Suppress("DEPRECATION")
+    private fun configureSystemBars() {
+        window.statusBarColor = palette.bg
+        window.navigationBarColor = palette.bg
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.setDecorFitsSystemWindows(false)
+            val appearance = if (palette.isDark) {
+                0
+            } else {
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            }
+            window.insetsController?.setSystemBarsAppearance(
+                appearance,
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            )
+        } else {
+            var flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+            if (!palette.isDark) {
+                flags = flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+            }
+            window.decorView.systemUiVisibility = flags
+        }
+    }
+
+    private fun renderCurrentScreen() {
+        rootView.removeAllViews()
+        if (currentWorkspaceId.isEmpty()) {
+            mainHandler.removeCallbacks(pollRunnable)
+            rootView.addView(buildGateView())
+        } else {
+            rootView.addView(buildFeedView())
+            rebuildDisplayNotes()
+            refreshNotes(silent = false)
+            mainHandler.removeCallbacks(pollRunnable)
+            mainHandler.postDelayed(pollRunnable, POLL_INTERVAL_MS)
+        }
+    }
+
+    private fun buildGateView(): View {
+        val wrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(20), dp(20), dp(20), dp(20))
+        }
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBox(palette.surface, palette.border, dp(18), dp(1))
+            setPadding(dp(22), dp(24), dp(22), dp(22))
+        }
+
+        val title = TextView(this).apply {
+            text = "Sharetxt"
+            textSize = 20f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(palette.text)
+        }
+
+        val subtitle = TextView(this).apply {
+            text = "Enter your access code once. Saved on this phone until you tap Lock."
+            textSize = 13.5f
+            setTextColor(palette.muted)
+            setPadding(0, dp(6), 0, dp(16))
+        }
+
+        val codeInput = EditText(this).apply {
+            hint = "Access code"
+            setHintTextColor(palette.muted)
+            setTextColor(palette.text)
+            textSize = 15f
+            isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            background = roundedBox(palette.bg, palette.border, dp(12), dp(1))
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+
+        val errorLabel = TextView(this).apply {
+            textSize = 12.5f
+            setTextColor(palette.danger)
+            visibility = View.GONE
+            setPadding(0, dp(8), 0, 0)
+        }
+
+        var visible = false
+        val actionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(14), 0, 0)
+        }
+
+        val showBtn = pillButton("Show", palette.surfaceAlt, palette.text, palette.border) { btn ->
+            visible = !visible
+            codeInput.inputType = if (visible) {
+                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            } else {
+                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            }
+            codeInput.setSelection(codeInput.text.length)
+            btn.text = if (visible) "Hide" else "Show"
+        }
+
+        val spacer = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, 0, 1f)
+        }
+
+        val openBtn = pillButton("Open", palette.accent, palette.onAccent, Color.TRANSPARENT) {
+            val entered = codeInput.text.toString().trim()
+            when {
+                entered.isEmpty() -> {
+                    errorLabel.text = "Enter your access code"
+                    errorLabel.visibility = View.VISIBLE
+                }
+                entered.contains("/") -> {
+                    errorLabel.text = "Code cannot contain '/'"
+                    errorLabel.visibility = View.VISIBLE
+                }
+                else -> {
+                    hideKeyboard(codeInput)
+                    WorkspaceConfig.set(this, entered)
+                    currentWorkspaceId = entered
+                    remoteNotes = WorkspaceConfig.loadCachedNotes(this, entered)
+                    renderCurrentScreen()
                 }
             }
+        }
+
+        actionRow.addView(showBtn)
+        actionRow.addView(spacer)
+        actionRow.addView(openBtn)
+
+        card.addView(title)
+        card.addView(subtitle)
+        card.addView(codeInput)
+        card.addView(errorLabel)
+        card.addView(actionRow)
+        wrapper.addView(
+            card,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
         )
-    } else {
-        NotesFeedScreen(
-            workspaceId = workspaceId,
-            onLock = {
-                WorkspaceConfig.clear(context)
-                workspaceId = ""
-                codeDraft = ""
-                errorText = null
-            }
-        )
+        return wrapper
     }
-}
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun EnterCodeScreen(
-    codeDraft: String,
-    onCodeChange: (String) -> Unit,
-    errorText: String?,
-    onSubmit: () -> Unit,
-) {
-    var showCode by remember { mutableStateOf(false) }
+    private fun buildFeedView(): View {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(8))
+        }
 
-    Scaffold(
-        modifier = Modifier
-            .fillMaxSize()
-            .imePadding(),
-        containerColor = MaterialTheme.colorScheme.background,
-        topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
-                ),
-                title = {
-                    Text(
-                        text = "Sharetxt",
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.5).sp
-                    )
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(10))
+        }
+
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        val title = TextView(this).apply {
+            text = "Sharetxt"
+            textSize = 20f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(palette.text)
+        }
+
+        val syncText = TextView(this).apply {
+            text = "Checking sync..."
+            textSize = 11.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(palette.muted)
+        }
+        syncStatusView = syncText
+
+        titleCol.addView(title)
+        titleCol.addView(syncText)
+
+        val topSpacer = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, 0, 1f)
+        }
+
+        val refreshBtn = pillButton("Sync", palette.surface, palette.text, palette.border) {
+            refreshNotes(silent = false)
+        }
+
+        val lockBtn = pillButton("Lock", palette.surfaceAlt, palette.text, palette.border) {
+            WorkspaceConfig.clear(this)
+            currentWorkspaceId = ""
+            remoteNotes = emptyList()
+            displayNotes = emptyList()
+            editingNoteId = null
+            armedDeleteId = null
+            renderCurrentScreen()
+        }
+
+        topBar.addView(titleCol)
+        topBar.addView(topSpacer)
+        topBar.addView(refreshBtn)
+        topBar.addView(space(dp(6)))
+        topBar.addView(lockBtn)
+
+        // Composer Card with optional Title + Body
+        val composer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBox(palette.surface, palette.border, dp(16), dp(1))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+
+        val titleInput = EditText(this).apply {
+            hint = "Title (optional)"
+            setHintTextColor(palette.muted)
+            setTextColor(palette.text)
+            textSize = 15f
+            setTypeface(null, Typeface.BOLD)
+            isSingleLine = true
+            background = null
+            setPadding(dp(4), dp(2), dp(4), dp(4))
+        }
+
+        val divider = View(this).apply {
+            setBackgroundColor(palette.border)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                1
+            )
+        }
+
+        val noteInput = EditText(this).apply {
+            hint = "Type or paste a note or link..."
+            setHintTextColor(palette.muted)
+            setTextColor(palette.text)
+            textSize = 14.5f
+            minLines = 2
+            maxLines = 5
+            gravity = Gravity.TOP or Gravity.START
+            background = null
+            setPadding(dp(4), dp(8), dp(4), dp(8))
+            attachNumberedListWatcher(this)
+        }
+
+        val composerFoot = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(4), 0, 0)
+        }
+
+        val countLabel = TextView(this).apply {
+            text = "0 notes"
+            textSize = 12f
+            setTextColor(palette.muted)
+        }
+        countView = countLabel
+
+        val footSpacer = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, 0, 1f)
+        }
+
+        val saveBtn = pillButton("Save", palette.accent, palette.onAccent, Color.TRANSPARENT) { btn ->
+            val noteTitle = titleInput.text.toString().trim()
+            val noteBody = noteInput.text.toString().trim()
+            if (noteTitle.isEmpty() && noteBody.isEmpty()) return@pillButton
+
+            btn.isEnabled = false
+            btn.text = "Saving..."
+            hideKeyboard(noteInput)
+            NoteRepository.addNoteAsync(
+                context = this,
+                workspaceId = currentWorkspaceId,
+                title = noteTitle,
+                text = noteBody,
+                onQueuedOffline = {
+                    titleInput.setText("")
+                    noteInput.setText("")
+                    btn.isEnabled = true
+                    btn.text = "Save"
+                    rebuildDisplayNotes()
+                    updateSyncIndicator(isSyncing = false, hasError = false)
+                    Toast.makeText(this, "Saved offline · Will sync online", Toast.LENGTH_SHORT).show()
+                },
+                onSynced = {
+                    titleInput.setText("")
+                    noteInput.setText("")
+                    btn.isEnabled = true
+                    btn.text = "Save"
+                    refreshNotes(silent = true)
                 }
             )
         }
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .padding(horizontal = 20.dp),
-            verticalArrangement = Arrangement.Center
-        ) {
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(20.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(22.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(MaterialTheme.colorScheme.primaryContainer),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_lock),
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(14.dp))
-                    Text(
-                        text = "Unlock your notes",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "Saved on this phone until you tap Lock. Enables instant background sharing.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(18.dp))
-                    OutlinedTextField(
-                        value = codeDraft,
-                        onValueChange = onCodeChange,
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        visualTransformation = if (showCode) {
-                            VisualTransformation.None
-                        } else {
-                            PasswordVisualTransformation()
-                        },
-                        placeholder = { Text("Enter access code...") },
-                        trailingIcon = {
-                            TextButton(onClick = { showCode = !showCode }) {
-                                Text(if (showCode) "Hide" else "Show")
-                            }
-                        },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = MaterialTheme.colorScheme.background,
-                            unfocusedContainerColor = MaterialTheme.colorScheme.background
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(modifier = Modifier.height(14.dp))
-                    Button(
-                        onClick = onSubmit,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                    ) {
-                        Text("Open", fontWeight = FontWeight.SemiBold)
-                    }
 
-                    errorText?.let { err ->
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = err,
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
-                }
-            }
+        composerFoot.addView(countLabel)
+        composerFoot.addView(footSpacer)
+        composerFoot.addView(saveBtn)
+
+        composer.addView(titleInput)
+        composer.addView(divider)
+        composer.addView(noteInput)
+        composer.addView(composerFoot)
+
+        val errBanner = TextView(this).apply {
+            textSize = 13f
+            setTextColor(palette.danger)
+            background = roundedBox(palette.dangerBg, Color.TRANSPARENT, dp(10), 0)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            visibility = View.GONE
         }
+        errorView = errBanner
+
+        val empty = TextView(this).apply {
+            text = "No notes yet.\nShare text or a link from any app, or save one above."
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setTextColor(palette.muted)
+            background = roundedBox(palette.surface, palette.border, dp(14), dp(1))
+            setPadding(dp(20), dp(28), dp(20), dp(28))
+            visibility = View.GONE
+        }
+        emptyView = empty
+
+        val adapter = NotesAdapter()
+        notesAdapter = adapter
+        val listView = ListView(this).apply {
+            this.adapter = adapter
+            divider = null
+            dividerHeight = dp(10)
+            isVerticalScrollBarEnabled = false
+        }
+
+        root.addView(topBar)
+        root.addView(composer)
+        root.addView(space(dp(10)))
+        root.addView(errBanner)
+        root.addView(empty)
+        root.addView(
+            listView,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        )
+        return root
     }
-}
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun NotesFeedScreen(
-    workspaceId: String,
-    onLock: () -> Unit,
-) {
-    val context = LocalContext.current
-    val focusManager = LocalFocusManager.current
-    var notes by remember { mutableStateOf<List<NoteItem>>(emptyList()) }
-    var noteDraft by remember { mutableStateOf("") }
-    var isSaving by remember { mutableStateOf(false) }
-    var isLive by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
+    private fun refreshNotes(silent: Boolean) {
+        if (currentWorkspaceId.isEmpty()) return
 
-    DisposableEffect(workspaceId) {
-        val registration = NoteRepository.observeNotes(
-            workspaceId = workspaceId,
-            onUpdate = { updated ->
-                notes = updated
-                isLive = true
-                errorMessage = null
+        if (!NoteRepository.isOnline(this)) {
+            rebuildDisplayNotes()
+            updateSyncIndicator(isSyncing = false, hasError = false)
+            return
+        }
+
+        if (!silent) {
+            updateSyncIndicator(isSyncing = true, hasError = false)
+        }
+
+        NoteRepository.flushAndFetchAsync(
+            context = this,
+            workspaceId = currentWorkspaceId,
+            onSuccess = { fetched ->
+                remoteNotes = fetched
+                rebuildDisplayNotes()
+                showError(null)
+                updateSyncIndicator(isSyncing = false, hasError = false)
             },
             onError = { err ->
-                isLive = false
-                errorMessage = err
+                rebuildDisplayNotes()
+                updateSyncIndicator(isSyncing = false, hasError = true)
+                if (!silent) showError(err)
             }
         )
-        onDispose { registration.remove() }
     }
 
-    Scaffold(
-        modifier = Modifier
-            .fillMaxSize()
-            .imePadding(),
-        containerColor = MaterialTheme.colorScheme.background,
-        topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
-                ),
-                title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "Sharetxt",
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = (-0.5).sp
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Surface(
-                            shape = CircleShape,
-                            color = if (isLive) {
-                                Color(0xFF16A34A).copy(alpha = 0.14f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant
-                            }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            if (isLive) Color(0xFF16A34A)
-                                            else MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                )
-                                Spacer(modifier = Modifier.width(5.dp))
-                                Text(
-                                    text = if (isLive) "Live" else "Syncing",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (isLive) {
-                                        Color(0xFF16A34A)
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    }
-                                )
-                            }
-                        }
-                    }
-                },
-                actions = {
-                    FilledTonalButton(
-                        onClick = onLock,
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        modifier = Modifier.padding(end = 8.dp)
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_lock),
-                            contentDescription = null,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text("Lock", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    }
+    private fun rebuildDisplayNotes() {
+        val pending = PendingNotesStore.getForWorkspace(this, currentWorkspaceId)
+        displayNotes = pending + remoteNotes
+        countView?.text = if (displayNotes.size == 1) "1 note" else "${displayNotes.size} notes"
+        emptyView?.visibility = if (displayNotes.isEmpty()) View.VISIBLE else View.GONE
+        notesAdapter?.notifyDataSetChanged()
+    }
+
+    private fun updateSyncIndicator(isSyncing: Boolean, hasError: Boolean) {
+        val pendingCount = PendingNotesStore.getForWorkspace(this, currentWorkspaceId).size
+        val online = NoteRepository.isOnline(this)
+
+        syncStatusView?.apply {
+            when {
+                !online && pendingCount > 0 -> {
+                    text = "Offline · $pendingCount pending (will sync online)"
+                    setTextColor(0xFFD97706.toInt())
                 }
-            )
+                !online -> {
+                    text = "Offline · Not synced"
+                    setTextColor(0xFFD97706.toInt())
+                }
+                isSyncing -> {
+                    text = "Syncing..."
+                    setTextColor(palette.muted)
+                }
+                hasError -> {
+                    text = "Not synced · Error"
+                    setTextColor(palette.danger)
+                }
+                pendingCount > 0 -> {
+                    text = "Syncing $pendingCount pending..."
+                    setTextColor(0xFFD97706.toInt())
+                }
+                else -> {
+                    text = "Synced"
+                    setTextColor(palette.ok)
+                }
+            }
         }
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .padding(horizontal = 16.dp)
-        ) {
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    OutlinedTextField(
-                        value = noteDraft,
-                        onValueChange = { noteDraft = it },
-                        placeholder = { Text("Type or paste a note or link...") },
-                        minLines = 2,
-                        maxLines = 5,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = MaterialTheme.colorScheme.background,
-                            unfocusedContainerColor = MaterialTheme.colorScheme.background
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = if (notes.size == 1) "1 note" else "${notes.size} notes",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Button(
-                            enabled = noteDraft.isNotBlank() && !isSaving,
-                            shape = RoundedCornerShape(10.dp),
-                            onClick = {
-                                val text = noteDraft.trim()
-                                isSaving = true
-                                focusManager.clearFocus()
-                                NoteRepository.addNote(
-                                    workspaceId = workspaceId,
-                                    text = text,
-                                    onSuccess = {
-                                        noteDraft = ""
-                                        isSaving = false
-                                    },
-                                    onError = { err ->
-                                        errorMessage = err
-                                        isSaving = false
-                                    }
-                                )
-                            }
-                        ) {
-                            Text(
-                                text = if (isSaving) "Saving..." else "Save Note",
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                }
-            }
+    }
 
-            Spacer(modifier = Modifier.height(12.dp))
-
-            errorMessage?.let { err ->
-                Surface(
-                    color = MaterialTheme.colorScheme.error.copy(alpha = 0.1f),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 10.dp)
-                ) {
-                    Text(
-                        text = err,
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(12.dp)
-                    )
-                }
-            }
-
-            if (notes.isEmpty()) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(28.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            text = "Nothing here yet",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "Share text or a link from any app, or add a note above.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
+    private fun showError(msg: String?) {
+        errorView?.apply {
+            if (msg.isNullOrBlank()) {
+                visibility = View.GONE
             } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(bottom = 28.dp)
+                text = msg
+                visibility = View.VISIBLE
+            }
+        }
+    }
+
+    private inner class NotesAdapter : BaseAdapter() {
+        override fun getCount(): Int = displayNotes.size
+        override fun getItem(position: Int): NoteItem = displayNotes[position]
+        override fun getItemId(position: Int): Long = position.toLong()
+
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val item = getItem(position)
+            val card = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                background = roundedBox(palette.surface, palette.border, dp(14), dp(1))
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+            }
+
+            val metaRow = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, 0, 0, dp(6))
+            }
+
+            val timeView = TextView(this@MainActivity).apply {
+                text = if (item.isPending) {
+                    "Pending · Will sync online"
+                } else {
+                    formatTimestamp(item.createdAtMillis)
+                }
+                textSize = 11.5f
+                typeface = Typeface.MONOSPACE
+                setTextColor(if (item.isPending) 0xFFD97706.toInt() else palette.muted)
+            }
+
+            val rowSpacer = View(this@MainActivity).apply {
+                layoutParams = LinearLayout.LayoutParams(0, 0, 1f)
+            }
+
+            metaRow.addView(timeView)
+            metaRow.addView(rowSpacer)
+
+            val isEditing = editingNoteId == item.id
+            if (!isEditing) {
+                val copyBtn = smallActionBtn("Copy", palette.surfaceAlt, palette.text) {
+                    val clipText = if (item.title.isNotEmpty()) "${item.title}\n${item.text}" else item.text
+                    val clip = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clip.setPrimaryClip(ClipData.newPlainText("Sharetxt", clipText))
+                    Toast.makeText(this@MainActivity, "Copied", Toast.LENGTH_SHORT).show()
+                }
+
+                val editBtn = smallActionBtn("Edit", palette.surfaceAlt, palette.text) {
+                    editingNoteId = item.id
+                    armedDeleteId = null
+                    mainHandler.removeCallbacks(pollRunnable)
+                    notifyDataSetChanged()
+                }
+
+                val isArmed = armedDeleteId == item.id
+                val deleteBtn = smallActionBtn(
+                    if (isArmed) "Confirm?" else "Delete",
+                    if (isArmed) palette.dangerBg else palette.surfaceAlt,
+                    if (isArmed) palette.danger else palette.text
                 ) {
-                    items(notes, key = { it.id }) { note ->
-                        NoteCard(
-                            note = note,
-                            onCopy = {
-                                copyToClipboard(context, note.text)
-                                Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+                    if (armedDeleteId != item.id) {
+                        armedDeleteId = item.id
+                        notifyDataSetChanged()
+                    } else {
+                        armedDeleteId = null
+                        NoteRepository.deleteNoteAsync(
+                            context = this@MainActivity,
+                            workspaceId = currentWorkspaceId,
+                            noteId = item.id,
+                            isPending = item.isPending,
+                            onSuccess = {
+                                if (item.isPending) {
+                                    rebuildDisplayNotes()
+                                    updateSyncIndicator(isSyncing = false, hasError = false)
+                                } else {
+                                    refreshNotes(silent = true)
+                                }
                             },
-                            onDelete = {
-                                NoteRepository.deleteNote(
-                                    workspaceId = workspaceId,
-                                    noteId = note.id,
-                                    onError = { err -> errorMessage = err }
-                                )
-                            }
+                            onError = { err -> showError(err) }
                         )
                     }
                 }
+
+                metaRow.addView(copyBtn)
+                metaRow.addView(space(dp(5)))
+                metaRow.addView(editBtn)
+                metaRow.addView(space(dp(5)))
+                metaRow.addView(deleteBtn)
             }
-        }
-    }
-}
 
-@Composable
-private fun NoteCard(
-    note: NoteItem,
-    onCopy: () -> Unit,
-    onDelete: () -> Unit,
-) {
-    var confirmDelete by remember(note.id) { mutableStateOf(false) }
+            card.addView(metaRow)
 
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = formatTimestamp(note.createdAt),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilledTonalButton(
-                        onClick = onCopy,
-                        shape = RoundedCornerShape(8.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        modifier = Modifier.height(30.dp)
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_copy),
-                            contentDescription = null,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Copy", fontSize = 12.sp)
-                    }
-                    FilledTonalButton(
-                        onClick = {
-                            if (!confirmDelete) {
-                                confirmDelete = true
+            if (isEditing) {
+                val editTitle = EditText(this@MainActivity).apply {
+                    setText(item.title)
+                    hint = "Title (optional)"
+                    setHintTextColor(palette.muted)
+                    setTextColor(palette.text)
+                    textSize = 15f
+                    setTypeface(null, Typeface.BOLD)
+                    isSingleLine = true
+                    background = roundedBox(palette.bg, palette.border, dp(10), dp(1))
+                    setPadding(dp(10), dp(8), dp(10), dp(8))
+                }
+
+                val editText = EditText(this@MainActivity).apply {
+                    setText(item.text)
+                    hint = "Note text or link..."
+                    setHintTextColor(palette.muted)
+                    setTextColor(palette.text)
+                    textSize = 14.5f
+                    minLines = 2
+                    background = roundedBox(palette.bg, palette.border, dp(10), dp(1))
+                    setPadding(dp(10), dp(8), dp(10), dp(8))
+                    attachNumberedListWatcher(this)
+                }
+
+                val editActions = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.END
+                    setPadding(0, dp(8), 0, 0)
+                }
+
+                val cancelBtn = smallActionBtn("Cancel", palette.surfaceAlt, palette.text) {
+                    editingNoteId = null
+                    mainHandler.postDelayed(pollRunnable, POLL_INTERVAL_MS)
+                    notifyDataSetChanged()
+                }
+
+                val saveEditBtn = smallActionBtn("Save", palette.accent, palette.onAccent) {
+                    val nextTitle = editTitle.text.toString().trim()
+                    val nextText = editText.text.toString().trim()
+                    if (nextTitle.isEmpty() && nextText.isEmpty()) return@smallActionBtn
+
+                    hideKeyboard(editText)
+                    editingNoteId = null
+                    NoteRepository.updateNoteAsync(
+                        context = this@MainActivity,
+                        workspaceId = currentWorkspaceId,
+                        noteId = item.id,
+                        isPending = item.isPending,
+                        title = nextTitle,
+                        text = nextText,
+                        onSuccess = {
+                            mainHandler.postDelayed(pollRunnable, POLL_INTERVAL_MS)
+                            if (item.isPending) {
+                                rebuildDisplayNotes()
                             } else {
-                                confirmDelete = false
-                                onDelete()
+                                refreshNotes(silent = true)
                             }
                         },
-                        shape = RoundedCornerShape(8.dp),
-                        colors = if (confirmDelete) {
-                            ButtonDefaults.filledTonalButtonColors(
-                                containerColor = MaterialTheme.colorScheme.error.copy(alpha = 0.15f),
-                                contentColor = MaterialTheme.colorScheme.error
-                            )
-                        } else {
-                            ButtonDefaults.filledTonalButtonColors()
-                        },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        modifier = Modifier.height(30.dp)
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_delete),
-                            contentDescription = null,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = if (confirmDelete) "Confirm?" else "Delete",
-                            fontSize = 12.sp
-                        )
+                        onError = { err ->
+                            mainHandler.postDelayed(pollRunnable, POLL_INTERVAL_MS)
+                            showError(err)
+                        }
+                    )
+                }
+
+                editActions.addView(cancelBtn)
+                editActions.addView(space(dp(6)))
+                editActions.addView(saveEditBtn)
+
+                card.addView(editTitle)
+                card.addView(space(dp(6)))
+                card.addView(editText)
+                card.addView(editActions)
+                return card
+            }
+
+            if (item.title.isNotEmpty()) {
+                val titleView = TextView(this@MainActivity).apply {
+                    text = item.title
+                    textSize = 16f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(palette.text)
+                    setPadding(0, 0, 0, dp(4))
+                }
+                card.addView(titleView)
+            }
+
+            if (item.text.isNotEmpty()) {
+                val bodyView = TextView(this@MainActivity).apply {
+                    text = item.text
+                    textSize = 14.5f
+                    setTextColor(palette.text)
+                    setLinkTextColor(palette.link)
+                    setLineSpacing(dp(3).toFloat(), 1f)
+                    Linkify.addLinks(this, Linkify.WEB_URLS)
+                    movementMethod = LinkMovementMethod.getInstance()
+                }
+                card.addView(bodyView)
+            }
+
+            return card
+        }
+    }
+
+    private fun pillButton(
+        label: String,
+        bgColor: Int,
+        fgColor: Int,
+        borderColor: Int,
+        onClick: (Button) -> Unit,
+    ): Button {
+        return Button(this).apply {
+            text = label
+            isAllCaps = false
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(fgColor)
+            background = roundedBox(bgColor, borderColor, dp(10), if (borderColor == Color.TRANSPARENT) 0 else dp(1))
+            minHeight = 0
+            minimumHeight = 0
+            minWidth = 0
+            minimumWidth = 0
+            stateListAnimator = null
+            setPadding(dp(12), dp(7), dp(12), dp(7))
+            setOnClickListener { onClick(this) }
+        }
+    }
+
+    private fun smallActionBtn(
+        label: String,
+        bgColor: Int,
+        fgColor: Int,
+        onClick: () -> Unit,
+    ): Button {
+        return Button(this).apply {
+            text = label
+            isAllCaps = false
+            textSize = 11.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(fgColor)
+            background = roundedBox(bgColor, Color.TRANSPARENT, dp(8), 0)
+            minHeight = 0
+            minimumHeight = 0
+            minWidth = 0
+            minimumWidth = 0
+            stateListAnimator = null
+            setPadding(dp(9), dp(4), dp(9), dp(4))
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun roundedBox(fill: Int, stroke: Int, radiusPx: Int, strokePx: Int): GradientDrawable {
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = radiusPx.toFloat()
+            setColor(fill)
+            if (strokePx > 0) {
+                setStroke(strokePx, stroke)
+            }
+        }
+    }
+
+    private fun space(widthPx: Int): View =
+        View(this).apply { layoutParams = LinearLayout.LayoutParams(widthPx, widthPx) }
+
+    private fun dp(value: Int): Int =
+        TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            value.toFloat(),
+            resources.displayMetrics
+        ).toInt()
+
+    private fun attachNumberedListWatcher(editText: EditText) {
+        val itemRegex = Regex("""^(\s*)(\d{1,3})\.\s+(.+)$""")
+        val emptyRegex = Regex("""^(\s*)(\d{1,3})\.\s*$""")
+
+        editText.addTextChangedListener(object : TextWatcher {
+            private var isUpdating = false
+            private var pendingAction: (() -> Unit)? = null
+
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                if (isUpdating || s == null || count != 1 || before != 0) return
+                if (s[start] != '\n') return
+
+                val prevLineStart = s.lastIndexOf('\n', start - 1) + 1
+                val prevLine = s.subSequence(prevLineStart, start).toString()
+
+                val emptyMatch = emptyRegex.matchEntire(prevLine)
+                if (emptyMatch != null) {
+                    val removeFrom = prevLineStart
+                    val removeTo = start + 1
+                    pendingAction = {
+                        editText.text?.delete(removeFrom, removeTo)
+                    }
+                    return
+                }
+
+                val itemMatch = itemRegex.matchEntire(prevLine)
+                if (itemMatch != null) {
+                    val indent = itemMatch.groupValues[1]
+                    val nextNum = (itemMatch.groupValues[2].toIntOrNull() ?: 0) + 1
+                    val insertAt = start + 1
+                    val insertion = "$indent$nextNum. "
+                    pendingAction = {
+                        editText.text?.insert(insertAt, insertion)
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = buildLinkifiedText(
-                    text = note.text,
-                    linkColor = MaterialTheme.colorScheme.primary
-                ),
-                style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 23.sp)
-            )
+
+            override fun afterTextChanged(s: Editable?) {
+                val action = pendingAction ?: return
+                pendingAction = null
+                isUpdating = true
+                try {
+                    action()
+                } finally {
+                    isUpdating = false
+                }
+            }
+        })
+    }
+
+    private fun hideKeyboard(view: View) {
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        imm.hideSoftInputFromWindow(view.windowToken, 0)
+    }
+
+    private fun formatTimestamp(millis: Long): String {
+        val diffSec = ((System.currentTimeMillis() - millis) / 1000L).coerceAtLeast(0L)
+        val exact = SimpleDateFormat("MMM d · h:mm a", Locale.getDefault()).format(Date(millis))
+        return when {
+            diffSec < 60 -> "Just now · $exact"
+            diffSec < 3600 -> "${diffSec / 60}m ago · $exact"
+            diffSec < 86400 -> "${diffSec / 3600}h ago · $exact"
+            else -> exact
         }
     }
-}
 
-private fun buildLinkifiedText(text: String, linkColor: Color): AnnotatedString {
-    return buildAnnotatedString {
-        var lastIndex = 0
-        for (match in URL_REGEX.findAll(text)) {
-            if (match.range.first > lastIndex) {
-                append(text.substring(lastIndex, match.range.first))
-            }
-            var url = match.value
-            var trailing = ""
-            while (url.isNotEmpty() && url.last() in "),.!?;:") {
-                trailing = url.last() + trailing
-                url = url.dropLast(1)
-            }
-            withLink(
-                LinkAnnotation.Url(
-                    url = url,
-                    styles = TextLinkStyles(
-                        style = SpanStyle(
-                            color = linkColor,
-                            textDecoration = TextDecoration.Underline,
-                            fontWeight = FontWeight.Medium
-                        )
-                    )
-                )
-            ) {
-                append(url)
-            }
-            if (trailing.isNotEmpty()) {
-                append(trailing)
-            }
-            lastIndex = match.range.last + 1
-        }
-        if (lastIndex < text.length) {
-            append(text.substring(lastIndex))
-        }
+    companion object {
+        private const val POLL_INTERVAL_MS = 5_000L
     }
-}
-
-private fun formatTimestamp(timestamp: Timestamp?): String {
-    if (timestamp == null) return "Just now..."
-    val formatter = SimpleDateFormat("MMM d, yyyy · h:mm a", Locale.getDefault())
-    return formatter.format(timestamp.toDate())
-}
-
-private fun copyToClipboard(context: Context, text: String) {
-    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    clipboard.setPrimaryClip(ClipData.newPlainText("Sharetxt", text))
 }
