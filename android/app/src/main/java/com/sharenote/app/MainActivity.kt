@@ -375,7 +375,7 @@ class MainActivity : Activity() {
             setPadding(dp(4), dp(2), dp(4), dp(4))
         }
 
-        val divider = View(this).apply {
+        val composerDivider = View(this).apply {
             setBackgroundColor(palette.border)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -450,7 +450,7 @@ class MainActivity : Activity() {
         composerFoot.addView(saveBtn)
 
         composer.addView(titleInput)
-        composer.addView(divider)
+        composer.addView(composerDivider)
         composer.addView(noteInput)
         composer.addView(composerFoot)
 
@@ -478,7 +478,7 @@ class MainActivity : Activity() {
         notesAdapter = adapter
         val listView = ListView(this).apply {
             this.adapter = adapter
-            divider = null
+            setDivider(null)
             dividerHeight = dp(10)
             isVerticalScrollBarEnabled = false
         }
