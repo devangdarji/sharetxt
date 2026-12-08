@@ -2,6 +2,8 @@
 google-services.json
 android/local.properties
 .firebase/
+DOCUMENTATION.md
+PROJECT_INFO.md
 
 # Build artifacts
 android/.gradle/
