@@ -11,13 +11,15 @@ import {
   query,
   serverTimestamp,
   updateDoc,
+  writeBatch,
 } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js";
 import { firebaseConfig } from "./firebase-config.js";
 
 const THEME_STORAGE_KEY = "sharenote_theme";
 const THEMES = ["light", "dark", "amoled"];
 const THEME_LABELS = { light: "Light", dark: "Dark", amoled: "AMOLED" };
-const URL_REGEX = /(https?:\/\/[^\s<>"']+)/gi;
+const URL_REGEX = /((?:https?:\/\/|www\.)[^\s<>"']+)/gi;
+const PHONE_REGEX = /(\+?\d[\d\s\-()]{5,}\d)/g;
 const NUMBERED_LINE_REGEX = /^(\s*)(\d{1,3})\.\s+(.*)$/;
 const EMPTY_NUMBERED_LINE_REGEX = /^(\s*)(\d{1,3})\.\s*$/;
 
@@ -39,6 +41,7 @@ const noteInput = document.getElementById("note-input");
 const listBtn = document.getElementById("list-btn");
 const saveBtn = document.getElementById("save-btn");
 const searchInput = document.getElementById("search-input");
+const reorderBtn = document.getElementById("reorder-btn");
 const errorBanner = document.getElementById("error-banner");
 const notesCount = document.getElementById("notes-count");
 const notesList = document.getElementById("notes-list");
@@ -52,6 +55,7 @@ let allNotes = [];
 const expandedNoteIds = new Set();
 const openInfoIds = new Set();
 let editingNoteId = null;
+let isReordering = false;
 let hasSnapshotError = false;
 let toastTimer = null;
 
@@ -130,6 +134,9 @@ function lockWorkspace() {
   expandedNoteIds.clear();
   openInfoIds.clear();
   editingNoteId = null;
+  isReordering = false;
+  reorderBtn.classList.remove("mini-btn--primary");
+  reorderBtn.textContent = "Reorder";
   hasSnapshotError = false;
   goTopBtn.classList.add("hidden");
   keyInput.value = "";
@@ -162,6 +169,54 @@ function formatExactTimestamp(ts) {
   });
 }
 
+function noteSortKey(note) {
+  if (typeof note.order === "number" && Number.isFinite(note.order)) {
+    return note.order;
+  }
+  if (note.createdAt && typeof note.createdAt.toMillis === "function") {
+    return note.createdAt.toMillis();
+  }
+  return Date.now();
+}
+
+function renderPlainWithPhones(container, segment) {
+  let lastIndex = 0;
+  PHONE_REGEX.lastIndex = 0;
+  let match;
+
+  while ((match = PHONE_REGEX.exec(segment)) !== null) {
+    const start = match.index;
+    const raw = match[1];
+    const prevChar = start > 0 ? segment[start - 1] : "";
+    const nextChar = start + raw.length < segment.length ? segment[start + raw.length] : "";
+
+    if ((prevChar && /\w/.test(prevChar)) || (nextChar && /\w/.test(nextChar))) {
+      continue;
+    }
+
+    const cleanDial = raw.replace(/[^\d+]/g, "");
+    const digitCount = cleanDial.replace(/\D/g, "").length;
+    if (digitCount < 7 || digitCount > 15) {
+      continue;
+    }
+
+    if (start > lastIndex) {
+      container.appendChild(document.createTextNode(segment.slice(lastIndex, start)));
+    }
+
+    const tel = document.createElement("a");
+    tel.href = `tel:${cleanDial}`;
+    tel.textContent = raw;
+    container.appendChild(tel);
+
+    lastIndex = start + raw.length;
+  }
+
+  if (lastIndex < segment.length) {
+    container.appendChild(document.createTextNode(segment.slice(lastIndex)));
+  }
+}
+
 function renderLinkifiedText(container, text) {
   let lastIndex = 0;
   URL_REGEX.lastIndex = 0;
@@ -169,33 +224,32 @@ function renderLinkifiedText(container, text) {
 
   while ((match = URL_REGEX.exec(text)) !== null) {
     if (match.index > lastIndex) {
-      container.appendChild(
-        document.createTextNode(text.slice(lastIndex, match.index))
-      );
+      renderPlainWithPhones(container, text.slice(lastIndex, match.index));
     }
 
-    let url = match[0];
+    let rawUrl = match[0];
     let trailing = "";
-    while (/[),.!?;:]$/.test(url)) {
-      trailing = url.slice(-1) + trailing;
-      url = url.slice(0, -1);
+    while (/[),.!?;:]$/.test(rawUrl)) {
+      trailing = rawUrl.slice(-1) + trailing;
+      rawUrl = rawUrl.slice(0, -1);
     }
 
+    const href = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
     const link = document.createElement("a");
-    link.href = url;
+    link.href = href;
     link.target = "_blank";
     link.rel = "noopener noreferrer";
-    link.textContent = url;
+    link.textContent = rawUrl;
     container.appendChild(link);
 
     if (trailing) {
-      container.appendChild(document.createTextNode(trailing));
+      renderPlainWithPhones(container, trailing);
     }
     lastIndex = match.index + match[0].length;
   }
 
   if (lastIndex < text.length) {
-    container.appendChild(document.createTextNode(text.slice(lastIndex)));
+    renderPlainWithPhones(container, text.slice(lastIndex));
   }
 }
 
@@ -298,7 +352,39 @@ function insertNumberedStart(textarea) {
   textarea.focus();
 }
 
-function createNoteElement(note) {
+async function swapNotesOrder(visibleList, indexA, indexB) {
+  const a = visibleList[indexA];
+  const b = visibleList[indexB];
+  if (!a || !b || !currentWorkspaceId) return;
+
+  let orderA = noteSortKey(a);
+  let orderB = noteSortKey(b);
+  if (orderA === orderB) {
+    if (indexA < indexB) {
+      orderA += 1;
+    } else {
+      orderB += 1;
+    }
+  }
+
+  const nextA = orderB;
+  const nextB = orderA;
+  a.order = nextA;
+  b.order = nextB;
+  allNotes.sort((x, y) => noteSortKey(y) - noteSortKey(x));
+  renderNotes();
+
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, "workspaces", currentWorkspaceId, "notes", a.id), { order: nextA });
+    batch.update(doc(db, "workspaces", currentWorkspaceId, "notes", b.id), { order: nextB });
+    await batch.commit();
+  } catch (err) {
+    showError(`Reorder failed: ${err.message}`);
+  }
+}
+
+function createNoteElement(note, index, visibleList) {
   const article = document.createElement("article");
   article.className = "note-card";
 
@@ -335,7 +421,26 @@ function createNoteElement(note) {
 
   const isEditing = editingNoteId === note.id;
 
-  if (!isEditing) {
+  if (isReordering && !isEditing) {
+    const upBtn = document.createElement("button");
+    upBtn.type = "button";
+    upBtn.className = "mini-btn";
+    upBtn.textContent = "↑";
+    upBtn.title = "Move up";
+    upBtn.disabled = index === 0;
+    upBtn.addEventListener("click", () => swapNotesOrder(visibleList, index, index - 1));
+
+    const downBtn = document.createElement("button");
+    downBtn.type = "button";
+    downBtn.className = "mini-btn";
+    downBtn.textContent = "↓";
+    downBtn.title = "Move down";
+    downBtn.disabled = index === visibleList.length - 1;
+    downBtn.addEventListener("click", () => swapNotesOrder(visibleList, index, index + 1));
+
+    actions.appendChild(upBtn);
+    actions.appendChild(downBtn);
+  } else if (!isEditing) {
     const copyBtn = document.createElement("button");
     copyBtn.type = "button";
     copyBtn.className = "mini-btn";
@@ -527,8 +632,8 @@ function renderNotes() {
 
   emptyState.classList.add("hidden");
   const fragment = document.createDocumentFragment();
-  visible.forEach((note) => {
-    fragment.appendChild(createNoteElement(note));
+  visible.forEach((note, index) => {
+    fragment.appendChild(createNoteElement(note, index, visible));
   });
   notesList.appendChild(fragment);
 }
@@ -541,6 +646,9 @@ function connectWorkspace(workspaceId) {
 
   currentWorkspaceId = workspaceId;
   editingNoteId = null;
+  isReordering = false;
+  reorderBtn.classList.remove("mini-btn--primary");
+  reorderBtn.textContent = "Reorder";
   hasSnapshotError = false;
   keyInput.value = "";
   keyPanel.classList.add("hidden");
@@ -561,17 +669,20 @@ function connectWorkspace(workspaceId) {
     (snapshot) => {
       hasSnapshotError = false;
       showError("");
-      allNotes = snapshot.docs.map((docSnap) => {
-        const d = docSnap.data();
-        return {
-          id: docSnap.id,
-          title: d.title || "",
-          text: d.text || "",
-          createdAt: d.createdAt || null,
-          updatedAt: d.updatedAt || null,
-          pending: docSnap.metadata.hasPendingWrites,
-        };
-      });
+      allNotes = snapshot.docs
+        .map((docSnap) => {
+          const d = docSnap.data();
+          return {
+            id: docSnap.id,
+            title: d.title || "",
+            text: d.text || "",
+            createdAt: d.createdAt || null,
+            updatedAt: d.updatedAt || null,
+            order: typeof d.order === "number" ? d.order : null,
+            pending: docSnap.metadata.hasPendingWrites,
+          };
+        })
+        .sort((a, b) => noteSortKey(b) - noteSortKey(a));
       updateSyncBanner();
       renderNotes();
     },
@@ -596,9 +707,13 @@ function saveManualNote() {
     showToast("Saved offline · Will sync once online");
   }
 
+  const maxOrder = allNotes.reduce((max, n) => Math.max(max, noteSortKey(n)), 0);
+  const nextOrder = Math.max(Date.now(), maxOrder + 1);
+
   addDoc(collection(db, "workspaces", currentWorkspaceId, "notes"), {
     title,
     text,
+    order: nextOrder,
     createdAt: serverTimestamp(),
   })
     .then(() => {
@@ -619,6 +734,14 @@ themeBtn.addEventListener("click", () => {
 });
 
 lockBtn.addEventListener("click", lockWorkspace);
+
+reorderBtn.addEventListener("click", () => {
+  isReordering = !isReordering;
+  editingNoteId = null;
+  reorderBtn.classList.toggle("mini-btn--primary", isReordering);
+  reorderBtn.textContent = isReordering ? "Done" : "Reorder";
+  renderNotes();
+});
 
 toggleKeyBtn.addEventListener("click", () => {
   const hidden = keyInput.type === "password";

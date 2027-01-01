@@ -24,13 +24,13 @@ import android.text.Spanned
 import android.text.TextPaint
 import android.text.TextUtils
 import android.text.TextWatcher
-import android.text.method.LinkMovementMethod
 import android.text.style.ClickableSpan
-import android.text.style.LeadingMarginSpan
 import android.text.style.RelativeSizeSpan
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
@@ -47,6 +47,7 @@ import android.widget.Toast
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.hypot
 
 class MainActivity : Activity() {
 
@@ -57,8 +58,10 @@ class MainActivity : Activity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val pollRunnable = object : Runnable {
         override fun run() {
-            if (currentWorkspaceId.isNotEmpty()) {
+            if (currentWorkspaceId.isNotEmpty() && editingNoteId == null && !hasActiveSelection()) {
                 refreshNotes(silent = true)
+            }
+            if (currentWorkspaceId.isNotEmpty()) {
                 mainHandler.postDelayed(this, POLL_INTERVAL_MS)
             }
         }
@@ -86,11 +89,14 @@ class MainActivity : Activity() {
     private val expandedNoteIds = HashSet<String>()
     private var armedDeleteId: String? = null
     private var editingNoteId: String? = null
+    private var isReordering: Boolean = false
     private var callbackRegistered = false
 
     private var syncStatusView: TextView? = null
     private var themeChipView: Button? = null
+    private var reorderChipView: Button? = null
     private var addNoteHeaderBtn: Button? = null
+    private var listViewRef: ListView? = null
     private var countView: TextView? = null
     private var errorView: TextView? = null
     private var emptyView: TextView? = null
@@ -419,9 +425,27 @@ class MainActivity : Activity() {
         }
         themeChipView = themeBtn
 
+        val reorderBtn = smallActionBtn(
+            if (isReordering) "Done" else "Reorder",
+            if (isReordering) palette.accent else palette.surfaceAlt,
+            if (isReordering) palette.onAccent else palette.muted
+        ) {
+            isReordering = !isReordering
+            editingNoteId = null
+            armedDeleteId = null
+            updateReorderChip()
+            notesAdapter?.notifyDataSetChanged()
+        }.apply {
+            textSize = 10.5f
+            setPadding(dp(7), dp(2), dp(7), dp(2))
+        }
+        reorderChipView = reorderBtn
+
         statusRow.addView(syncText)
         statusRow.addView(space(dp(6)))
         statusRow.addView(themeBtn)
+        statusRow.addView(space(dp(5)))
+        statusRow.addView(reorderBtn)
 
         titleCol.addView(title)
         titleCol.addView(statusRow)
@@ -435,8 +459,10 @@ class MainActivity : Activity() {
             dividerHeight = dp(10)
             isVerticalScrollBarEnabled = false
             clipToPadding = false
+            descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
             setPadding(0, 0, 0, dp(24))
         }
+        listViewRef = listView
 
         val headerContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -510,11 +536,14 @@ class MainActivity : Activity() {
             btn.isEnabled = false
             btn.text = "Saving..."
             hideKeyboard(noteInput)
+            val maxOrder = remoteNotes.maxOfOrNull { it.sortKey() } ?: 0L
+            val nextOrder = maxOf(System.currentTimeMillis(), maxOrder + 1L)
             NoteRepository.addNoteAsync(
                 context = this,
                 workspaceId = currentWorkspaceId,
                 title = noteTitle,
                 text = noteBody,
+                order = nextOrder,
                 onQueuedOffline = {
                     titleInput.setText("")
                     noteInput.setText("")
@@ -589,6 +618,7 @@ class MainActivity : Activity() {
             remoteNotes = emptyList()
             displayNotes = emptyList()
             expandedNoteIds.clear()
+            isReordering = false
             editingNoteId = null
             armedDeleteId = null
             renderCurrentScreen()
@@ -656,13 +686,15 @@ class MainActivity : Activity() {
             context = this,
             workspaceId = currentWorkspaceId,
             onSuccess = { fetched ->
+                val changed = fetched != remoteNotes
                 remoteNotes = fetched
-                rebuildDisplayNotes()
+                if (changed) {
+                    rebuildDisplayNotes()
+                }
                 showError(null)
                 updateSyncIndicator(isSyncing = false, hasError = false)
             },
             onError = { err ->
-                rebuildDisplayNotes()
                 updateSyncIndicator(isSyncing = false, hasError = true)
                 if (!silent) showError(err)
             }
@@ -671,10 +703,80 @@ class MainActivity : Activity() {
 
     private fun rebuildDisplayNotes() {
         val pending = PendingNotesStore.getForWorkspace(this, currentWorkspaceId)
-        displayNotes = pending + remoteNotes
+        val sortedRemote = remoteNotes.sortedByDescending { it.sortKey() }
+        displayNotes = pending + sortedRemote
         countView?.text = if (displayNotes.size == 1) "1 note" else "${displayNotes.size} notes"
         emptyView?.visibility = if (displayNotes.isEmpty()) View.VISIBLE else View.GONE
         notesAdapter?.notifyDataSetChanged()
+    }
+
+    private fun hasActiveSelection(): Boolean {
+        val lv = listViewRef ?: return false
+        for (i in 0 until lv.childCount) {
+            if (viewTreeHasSelection(lv.getChildAt(i))) return true
+        }
+        return false
+    }
+
+    private fun viewTreeHasSelection(view: View): Boolean {
+        if (view is TextView && view !is EditText && view.hasSelection()) return true
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                if (viewTreeHasSelection(view.getChildAt(i))) return true
+            }
+        }
+        return false
+    }
+
+    private fun updateReorderChip() {
+        reorderChipView?.apply {
+            text = if (isReordering) "Done" else "Reorder"
+            setTextColor(if (isReordering) palette.onAccent else palette.muted)
+            background = roundedBox(
+                if (isReordering) palette.accent else palette.surfaceAlt,
+                Color.TRANSPARENT,
+                dp(8),
+                0
+            )
+        }
+    }
+
+    private fun swapNotesOrder(indexA: Int, indexB: Int) {
+        if (indexA !in displayNotes.indices || indexB !in displayNotes.indices) return
+        val itemA = displayNotes[indexA]
+        val itemB = displayNotes[indexB]
+        if (itemA.isPending || itemB.isPending) {
+            Toast.makeText(this, "Wait for pending note to sync first", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        var orderA = itemA.sortKey()
+        var orderB = itemB.sortKey()
+        if (orderA == orderB) {
+            if (indexA < indexB) orderA += 1L else orderB += 1L
+        }
+        val nextA = orderB
+        val nextB = orderA
+
+        remoteNotes = remoteNotes.map {
+            when (it.id) {
+                itemA.id -> it.copy(order = nextA)
+                itemB.id -> it.copy(order = nextB)
+                else -> it
+            }
+        }.sortedByDescending { it.sortKey() }
+        WorkspaceConfig.saveCachedNotes(this, currentWorkspaceId, remoteNotes)
+        rebuildDisplayNotes()
+
+        NoteRepository.swapOrderAsync(
+            workspaceId = currentWorkspaceId,
+            idA = itemA.id,
+            orderA = nextA,
+            idB = itemB.id,
+            orderB = nextB,
+            onSuccess = {},
+            onError = { err -> showError(err) }
+        )
     }
 
     private fun updateSyncIndicator(isSyncing: Boolean, hasError: Boolean) {
@@ -749,12 +851,20 @@ class MainActivity : Activity() {
     }
 
     private fun openUrlPreferApp(rawUrl: String) {
-        val uri = Uri.parse(rawUrl)
+        val normalized = if (
+            rawUrl.startsWith("http://", ignoreCase = true) ||
+            rawUrl.startsWith("https://", ignoreCase = true)
+        ) {
+            rawUrl
+        } else {
+            "https://$rawUrl"
+        }
+        val uri = Uri.parse(normalized)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
                 val appIntent = Intent(Intent.ACTION_VIEW, uri).apply {
                     addCategory(Intent.CATEGORY_BROWSABLE)
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REQUIRE_NON_BROWSER
+                    flags = Intent.FLAG_ACTIVITY_REQUIRE_NON_BROWSER
                 }
                 startActivity(appIntent)
                 return
@@ -767,64 +877,71 @@ class MainActivity : Activity() {
         try {
             val browserIntent = Intent(Intent.ACTION_VIEW, uri).apply {
                 addCategory(Intent.CATEGORY_BROWSABLE)
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK
             }
             startActivity(browserIntent)
         } catch (_: Exception) {
-            Toast.makeText(this, "Cannot open link", Toast.LENGTH_SHORT).show()
+            try {
+                val fallbackIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+                    addCategory(Intent.CATEGORY_BROWSABLE)
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                }
+                startActivity(fallbackIntent)
+            } catch (_: Exception) {
+                Toast.makeText(this, "Cannot open link", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
-    private fun buildFormattedNoteBody(rawText: String): SpannableStringBuilder {
-        val lines = rawText.split("\n")
-        val ssb = SpannableStringBuilder()
-        val numberedLineRegex = Regex("""^(\s*)(\d{1,3})\.\s+(.*)$""")
-
-        lines.forEachIndexed { index, line ->
-            val isNumbered = numberedLineRegex.matches(line)
-            if (index > 0) {
-                ssb.append("\n")
-                if (isNumbered) {
-                    val gapStart = ssb.length
-                    ssb.append("\n")
-                    ssb.setSpan(
-                        RelativeSizeSpan(0.38f),
-                        gapStart,
-                        ssb.length,
-                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-                    )
+    private fun openDialPad(dialNumber: String) {
+        val uri = Uri.parse("tel:$dialNumber")
+        try {
+            startActivity(Intent(Intent.ACTION_DIAL, uri))
+        } catch (_: Exception) {
+            try {
+                val fallback = Intent(Intent.ACTION_DIAL, uri).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
                 }
+                startActivity(fallback)
+            } catch (_: Exception) {
+                Toast.makeText(this, "Cannot open dial pad", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun appendTextWithPhones(ssb: SpannableStringBuilder, segment: String) {
+        var lastIndex = 0
+        for (match in PHONE_REGEX.findAll(segment)) {
+            val start = match.range.first
+            val end = match.range.last + 1
+            val raw = match.value
+            val prevChar = if (start > 0) segment[start - 1] else null
+            val nextChar = if (end < segment.length) segment[end] else null
+            if ((prevChar != null && prevChar.isLetterOrDigit()) ||
+                (nextChar != null && nextChar.isLetterOrDigit())
+            ) {
+                continue
             }
 
-            val lineStart = ssb.length
-            ssb.append(line)
-            val lineEnd = ssb.length
+            val cleanDial = buildString {
+                raw.forEach { ch ->
+                    if (ch.isDigit() || ch == '+') append(ch)
+                }
+            }
+            val digitCount = cleanDial.count { it.isDigit() }
+            if (digitCount !in 7..15) continue
 
-            if (isNumbered) {
-                ssb.setSpan(
-                    LeadingMarginSpan.Standard(0, dp(16)),
-                    lineStart,
-                    lineEnd,
-                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-                )
+            if (start > lastIndex) {
+                ssb.append(segment.substring(lastIndex, start))
             }
 
-            for (match in URL_REGEX.findAll(line)) {
-                var url = match.value
-                var endOffset = match.range.last + 1
-                while (url.isNotEmpty() && url.last() in "),.!?;:") {
-                    url = url.dropLast(1)
-                    endOffset -= 1
-                }
-                if (url.isEmpty()) continue
-
-                val spanStart = lineStart + match.range.first
-                val spanEnd = lineStart + endOffset
-                val targetUrl = url
+            val spanStart = ssb.length
+            ssb.append(raw)
+            val spanEnd = ssb.length
+            if (spanStart in 0 until spanEnd) {
                 ssb.setSpan(
                     object : ClickableSpan() {
                         override fun onClick(widget: View) {
-                            openUrlPreferApp(targetUrl)
+                            openDialPad(cleanDial)
                         }
 
                         override fun updateDrawState(ds: TextPaint) {
@@ -837,8 +954,128 @@ class MainActivity : Activity() {
                     Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
                 )
             }
+            lastIndex = end
         }
-        return ssb
+
+        if (lastIndex < segment.length) {
+            ssb.append(segment.substring(lastIndex))
+        }
+    }
+
+    private fun buildFormattedNoteBody(rawText: String): SpannableStringBuilder {
+        return try {
+            val lines = rawText.split("\n")
+            val ssb = SpannableStringBuilder()
+            val numberedLineRegex = Regex("""^(\s*)(\d{1,3})\.\s+(.*)$""")
+
+            lines.forEachIndexed { index, line ->
+                val isNumbered = numberedLineRegex.matches(line)
+                if (index > 0) {
+                    ssb.append("\n")
+                    if (isNumbered) {
+                        val gapStart = ssb.length
+                        ssb.append("\n")
+                        ssb.setSpan(
+                            RelativeSizeSpan(0.38f),
+                            gapStart,
+                            ssb.length,
+                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                        )
+                    }
+                }
+
+                var lastIndex = 0
+                for (match in URL_REGEX.findAll(line)) {
+                    if (match.range.first > lastIndex) {
+                        appendTextWithPhones(ssb, line.substring(lastIndex, match.range.first))
+                    }
+
+                    var url = match.value
+                    var trailing = ""
+                    while (url.isNotEmpty() && url.last() in "),.!?;:") {
+                        trailing = url.last() + trailing
+                        url = url.dropLast(1)
+                    }
+
+                    if (url.isNotEmpty()) {
+                        val spanStart = ssb.length
+                        ssb.append(url)
+                        val spanEnd = ssb.length
+                        val targetUrl = url
+                        ssb.setSpan(
+                            object : ClickableSpan() {
+                                override fun onClick(widget: View) {
+                                    openUrlPreferApp(targetUrl)
+                                }
+
+                                override fun updateDrawState(ds: TextPaint) {
+                                    ds.color = palette.link
+                                    ds.isUnderlineText = true
+                                }
+                            },
+                            spanStart,
+                            spanEnd,
+                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                        )
+                    }
+
+                    if (trailing.isNotEmpty()) {
+                        appendTextWithPhones(ssb, trailing)
+                    }
+                    lastIndex = match.range.last + 1
+                }
+
+                if (lastIndex < line.length) {
+                    appendTextWithPhones(ssb, line.substring(lastIndex))
+                }
+            }
+            ssb
+        } catch (_: Exception) {
+            SpannableStringBuilder(rawText)
+        }
+    }
+
+    private fun attachSelectableLinkTouch(tv: TextView) {
+        val touchSlop = ViewConfiguration.get(this).scaledTouchSlop.toFloat()
+        val longPressTimeout = ViewConfiguration.getLongPressTimeout().toLong()
+        var downX = 0f
+        var downY = 0f
+        var downTime = 0L
+
+        tv.setOnTouchListener { v, event ->
+            val widget = v as TextView
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.x
+                    downY = event.y
+                    downTime = event.eventTime
+                }
+                MotionEvent.ACTION_UP -> {
+                    val dist = hypot((event.x - downX).toDouble(), (event.y - downY).toDouble()).toFloat()
+                    val elapsed = event.eventTime - downTime
+                    if (!widget.hasSelection() && dist < touchSlop && elapsed < longPressTimeout) {
+                        val layout = widget.layout
+                        val spanned = widget.text as? Spanned
+                        if (layout != null && spanned != null) {
+                            val x = event.x.toInt() - widget.totalPaddingLeft + widget.scrollX
+                            val y = event.y.toInt() - widget.totalPaddingTop + widget.scrollY
+                            if (y >= 0 && y < layout.height) {
+                                val line = layout.getLineForVertical(y)
+                                if (x >= layout.getLineLeft(line) && x <= layout.getLineRight(line)) {
+                                    val off = layout.getOffsetForHorizontal(line, x.toFloat())
+                                    val links = spanned.getSpans(off, off, ClickableSpan::class.java)
+                                    if (links.isNotEmpty()) {
+                                        links[0].onClick(widget)
+                                        return@setOnTouchListener true
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            false
+        }
     }
 
     private inner class NotesAdapter : BaseAdapter() {
@@ -882,7 +1119,35 @@ class MainActivity : Activity() {
             metaRow.addView(rowSpacer)
 
             val isEditing = editingNoteId == item.id
-            if (!isEditing) {
+            if (isReordering && !isEditing) {
+                val upBtn = smallActionBtn(
+                    "↑",
+                    palette.surfaceAlt,
+                    if (position > 0 && !item.isPending && !displayNotes[position - 1].isPending) palette.text else palette.muted
+                ) {
+                    if (position > 0) {
+                        swapNotesOrder(position, position - 1)
+                    }
+                }.apply {
+                    isEnabled = position > 0 && !item.isPending && !displayNotes[position - 1].isPending
+                }
+
+                val downBtn = smallActionBtn(
+                    "↓",
+                    palette.surfaceAlt,
+                    if (position < displayNotes.lastIndex && !item.isPending && !displayNotes[position + 1].isPending) palette.text else palette.muted
+                ) {
+                    if (position < displayNotes.lastIndex) {
+                        swapNotesOrder(position, position + 1)
+                    }
+                }.apply {
+                    isEnabled = position < displayNotes.lastIndex && !item.isPending && !displayNotes[position + 1].isPending
+                }
+
+                metaRow.addView(upBtn)
+                metaRow.addView(space(dp(5)))
+                metaRow.addView(downBtn)
+            } else if (!isEditing) {
                 val copyBtn = smallActionBtn("Copy", palette.surfaceAlt, palette.text) {
                     val clipText = if (item.title.isNotEmpty()) "${item.title}\n${item.text}" else item.text
                     val clip = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -1019,6 +1284,7 @@ class MainActivity : Activity() {
                     setTypeface(null, Typeface.BOLD)
                     setTextColor(palette.text)
                     setPadding(0, 0, 0, dp(4))
+                    setTextIsSelectable(true)
                 }
                 card.addView(titleView)
             }
@@ -1037,7 +1303,8 @@ class MainActivity : Activity() {
                         maxLines = 4
                         ellipsize = TextUtils.TruncateAt.END
                     }
-                    movementMethod = LinkMovementMethod.getInstance()
+                    setTextIsSelectable(true)
+                    attachSelectableLinkTouch(this)
                 }
                 card.addView(bodyView)
 
@@ -1204,6 +1471,7 @@ class MainActivity : Activity() {
 
     companion object {
         private const val POLL_INTERVAL_MS = 5_000L
-        private val URL_REGEX = Regex("""https?://[^\s<>"']+""", RegexOption.IGNORE_CASE)
+        private val URL_REGEX = Regex("""(?:https?://|www\.)[^\s<>"']+""", RegexOption.IGNORE_CASE)
+        private val PHONE_REGEX = Regex("""\+?\d[\d\s\-()]{5,}\d""")
     }
 }

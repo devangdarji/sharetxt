@@ -29,8 +29,11 @@ data class NoteItem(
     val text: String,
     val createdAtMillis: Long,
     val updatedAtMillis: Long? = null,
+    val order: Long? = null,
     val isPending: Boolean = false,
-)
+) {
+    fun sortKey(): Long = order ?: createdAtMillis
+}
 
 object WorkspaceConfig {
     private const val PREFS_NAME = "sharenote_prefs"
@@ -74,6 +77,9 @@ object WorkspaceConfig {
             if (n.updatedAtMillis != null) {
                 obj.put("updatedAtMillis", n.updatedAtMillis)
             }
+            if (n.order != null) {
+                obj.put("order", n.order)
+            }
             array.put(obj)
         }
         val wrapper = JSONObject()
@@ -96,6 +102,7 @@ object WorkspaceConfig {
             for (i in 0 until array.length()) {
                 val obj = array.optJSONObject(i) ?: continue
                 val updated = if (obj.has("updatedAtMillis")) obj.optLong("updatedAtMillis") else null
+                val order = if (obj.has("order")) obj.optLong("order") else null
                 list.add(
                     NoteItem(
                         id = obj.optString("id"),
@@ -103,6 +110,7 @@ object WorkspaceConfig {
                         text = obj.optString("text"),
                         createdAtMillis = obj.optLong("createdAtMillis"),
                         updatedAtMillis = updated,
+                        order = order,
                         isPending = false,
                     )
                 )
@@ -265,7 +273,7 @@ object NoteRepository {
             val entries = PendingNotesStore.peekOldestFirst(context)
             for (entry in entries) {
                 try {
-                    addNoteSync(entry.workspaceId, entry.title, entry.text)
+                    addNoteSync(entry.workspaceId, entry.title, entry.text, entry.createdAtMillis)
                     PendingNotesStore.removeById(context, entry.id)
                 } catch (_: Exception) {
                     return false
@@ -299,6 +307,7 @@ object NoteRepository {
         workspaceId: String,
         title: String,
         text: String,
+        order: Long,
         onQueuedOffline: () -> Unit,
         onSynced: () -> Unit,
     ) {
@@ -311,11 +320,31 @@ object NoteRepository {
 
         executor.execute {
             try {
-                addNoteSync(workspaceId, title, text)
+                addNoteSync(workspaceId, title, text, order)
                 mainHandler.post(onSynced)
             } catch (_: Exception) {
                 queueOfflineNote(appCtx, workspaceId, title, text)
                 mainHandler.post(onQueuedOffline)
+            }
+        }
+    }
+
+    fun swapOrderAsync(
+        workspaceId: String,
+        idA: String,
+        orderA: Long,
+        idB: String,
+        orderB: Long,
+        onSuccess: () -> Unit,
+        onError: (String) -> Unit,
+    ) {
+        executor.execute {
+            try {
+                updateOrderSync(workspaceId, idA, orderA)
+                updateOrderSync(workspaceId, idB, orderB)
+                mainHandler.post(onSuccess)
+            } catch (e: Exception) {
+                mainHandler.post { onError(e.message ?: "Reorder failed") }
             }
         }
     }
@@ -372,7 +401,7 @@ object NoteRepository {
         }
     }
 
-    private fun addNoteSync(workspaceId: String, title: String, text: String) {
+    private fun addNoteSync(workspaceId: String, title: String, text: String, order: Long) {
         val docId = UUID.randomUUID().toString().replace("-", "")
         val docPath =
             "projects/$PROJECT_ID/databases/(default)/documents/workspaces/$workspaceId/notes/$docId"
@@ -380,6 +409,7 @@ object NoteRepository {
         val fields = JSONObject()
             .put("title", JSONObject().put("stringValue", title))
             .put("text", JSONObject().put("stringValue", text))
+            .put("order", JSONObject().put("integerValue", order.toString()))
 
         val body = JSONObject().put(
             "writes",
@@ -421,6 +451,18 @@ object NoteRepository {
         request(url, "PATCH", body.toString())
     }
 
+    private fun updateOrderSync(workspaceId: String, noteId: String, order: Long) {
+        val encodedWorkspace = Uri.encode(workspaceId)
+        val encodedNote = Uri.encode(noteId)
+        val body = JSONObject().put(
+            "fields",
+            JSONObject().put("order", JSONObject().put("integerValue", order.toString()))
+        )
+        val url =
+            "$BASE_DOCS/workspaces/$encodedWorkspace/notes/$encodedNote?updateMask.fieldPaths=order&key=$API_KEY"
+        request(url, "PATCH", body.toString())
+    }
+
     private fun fetchNotesSync(workspaceId: String): List<NoteItem> {
         val encodedWorkspace = Uri.encode(workspaceId)
         val body = JSONObject().put(
@@ -458,6 +500,7 @@ object NoteRepository {
             val text = fields.optJSONObject("text")?.optString("stringValue", "").orEmpty()
             val tsStr = fields.optJSONObject("createdAt")?.optString("timestampValue", "").orEmpty()
             val updStr = fields.optJSONObject("updatedAt")?.optString("timestampValue", "").orEmpty()
+            val orderStr = fields.optJSONObject("order")?.optString("integerValue", "").orEmpty()
             items.add(
                 NoteItem(
                     id = id,
@@ -465,12 +508,13 @@ object NoteRepository {
                     text = text,
                     createdAtMillis = parseIsoUtc(tsStr),
                     updatedAtMillis = if (updStr.isNotEmpty()) parseIsoUtc(updStr) else null,
+                    order = orderStr.toLongOrNull(),
                     isPending = false,
                 )
             )
         }
 
-        return items
+        return items.sortedByDescending { it.sortKey() }
     }
 
     private fun deleteNoteSync(workspaceId: String, noteId: String) {

@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./style.css?v=7" />
+  <link rel="stylesheet" href="./style.css?v=8" />
 </head>
 <body>
   <div class="ambient" aria-hidden="true"></div>
@@ -102,7 +102,10 @@
           </svg>
           <input id="search-input" type="search" placeholder="Filter by title, text, or link..." autocomplete="off" />
         </div>
-        <span id="notes-count" class="count-label">0 notes</span>
+        <div class="toolbar-right">
+          <button id="reorder-btn" class="mini-btn" type="button" title="Toggle reorder mode">Reorder</button>
+          <span id="notes-count" class="count-label">0 notes</span>
+        </div>
       </div>
 
       <div id="error-banner" class="error-banner hidden" role="alert"></div>
@@ -122,6 +125,6 @@
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script type="module" src="./app.js?v=7"></script>
+  <script type="module" src="./app.js?v=8"></script>
 </body>
 </html>

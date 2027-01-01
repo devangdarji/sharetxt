@@ -389,6 +389,12 @@ kbd {
   margin-bottom: 12px;
 }
 
+.toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
 .search-wrap {
   position: relative;
   flex: 1;
@@ -513,6 +519,7 @@ kbd {
   font-weight: 650;
   letter-spacing: -0.015em;
   color: var(--text);
+  user-select: text;
 }
 
 .note-text {
@@ -521,12 +528,14 @@ kbd {
   word-break: break-word;
   font-size: 0.95rem;
   color: var(--text-2);
+  user-select: text;
 }
 
 .note-content {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  user-select: text;
 }
 
 .note-content--collapsed {
