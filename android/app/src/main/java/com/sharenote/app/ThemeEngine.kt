@@ -17,6 +17,60 @@ enum class ThemeMode(val key: String, val label: String) {
     }
 }
 
+enum class AppLockMode(val key: String, val label: String) {
+    OFF("off", "Off"),
+    BIOMETRIC("biometric", "Fingerprint / Phone PIN"),
+    PASSCODE("passcode", "Access Code");
+
+    companion object {
+        fun fromKey(key: String?): AppLockMode =
+            entries.firstOrNull { it.key == key } ?: OFF
+    }
+}
+
+enum class NoteDisplayMode(val key: String, val label: String) {
+    PREVIEW("preview", "Title + Preview"),
+    COMPACT("compact", "Title Only (2-line fallback)"),
+    FULL("full", "Full Notes");
+
+    companion object {
+        fun fromKey(key: String?): NoteDisplayMode =
+            entries.firstOrNull { it.key == key } ?: PREVIEW
+    }
+}
+
+object AppSettings {
+    private const val PREFS_NAME = "sharenote_prefs"
+    private const val KEY_LOCK_MODE = "app_lock_mode"
+    private const val KEY_DISPLAY_MODE = "note_display_mode"
+
+    fun getLockMode(context: Context): AppLockMode {
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_LOCK_MODE, AppLockMode.OFF.key)
+        return AppLockMode.fromKey(raw)
+    }
+
+    fun setLockMode(context: Context, mode: AppLockMode) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_LOCK_MODE, mode.key)
+            .apply()
+    }
+
+    fun getDisplayMode(context: Context): NoteDisplayMode {
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_DISPLAY_MODE, NoteDisplayMode.PREVIEW.key)
+        return NoteDisplayMode.fromKey(raw)
+    }
+
+    fun setDisplayMode(context: Context, mode: NoteDisplayMode) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_DISPLAY_MODE, mode.key)
+            .apply()
+    }
+}
+
 data class ThemePalette(
     val isDark: Boolean,
     val bg: Int,
