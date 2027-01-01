@@ -51,7 +51,7 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.hypot
 
-private enum class ActiveScreen { FEED, SETTINGS }
+private enum class ActiveScreen { FEED, SETTINGS, EDIT }
 
 class MainActivity : Activity() {
 
@@ -94,7 +94,7 @@ class MainActivity : Activity() {
     private var displayNotes: List<NoteItem> = emptyList()
     private val expandedNoteIds = HashSet<String>()
     private var armedDeleteId: String? = null
-    private var editingNoteId: String? = null
+    private var editingNoteItem: NoteItem? = null
     private var isReordering: Boolean = false
     private var callbackRegistered = false
 
@@ -102,6 +102,8 @@ class MainActivity : Activity() {
     private var doneReorderBtn: Button? = null
     private var addNoteHeaderBtn: Button? = null
     private var listViewRef: ListView? = null
+    private var titleInputRef: EditText? = null
+    private var noteInputRef: EditText? = null
     private var countView: TextView? = null
     private var errorView: TextView? = null
     private var emptyView: TextView? = null
@@ -161,6 +163,12 @@ class MainActivity : Activity() {
 
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
+        if (activeScreen == ActiveScreen.EDIT && currentWorkspaceId.isNotEmpty()) {
+            editingNoteItem = null
+            activeScreen = ActiveScreen.FEED
+            renderCurrentScreen()
+            return
+        }
         if (activeScreen == ActiveScreen.SETTINGS && currentWorkspaceId.isNotEmpty()) {
             activeScreen = ActiveScreen.FEED
             renderCurrentScreen()
@@ -173,7 +181,11 @@ class MainActivity : Activity() {
         currentWorkspaceId.isNotEmpty() && activeScreen == ActiveScreen.FEED
 
     private fun shouldPollNotes(): Boolean =
-        canShowFeed() && editingNoteId == null && !hasActiveSelection()
+        canShowFeed() &&
+            editingNoteItem == null &&
+            !hasActiveSelection() &&
+            titleInputRef?.hasFocus() != true &&
+            noteInputRef?.hasFocus() != true
 
     private fun registerNetworkObserver() {
         if (callbackRegistered) return
@@ -273,17 +285,25 @@ class MainActivity : Activity() {
     }
 
     private fun renderCurrentScreen() {
+        titleInputRef = null
+        noteInputRef = null
         rootView.removeAllViews()
         when {
             currentWorkspaceId.isEmpty() -> {
+                editingNoteItem = null
                 mainHandler.removeCallbacks(pollRunnable)
                 rootView.addView(buildGateView())
+            }
+            activeScreen == ActiveScreen.EDIT && editingNoteItem != null -> {
+                mainHandler.removeCallbacks(pollRunnable)
+                rootView.addView(buildEditView(editingNoteItem!!))
             }
             activeScreen == ActiveScreen.SETTINGS -> {
                 mainHandler.removeCallbacks(pollRunnable)
                 rootView.addView(buildSettingsView())
             }
             else -> {
+                activeScreen = ActiveScreen.FEED
                 rootView.addView(buildFeedView())
                 rebuildDisplayNotes()
                 refreshNotes(silent = false)
@@ -468,7 +488,7 @@ class MainActivity : Activity() {
                 subtitle = "Move notes to Top, Bottom, Up, or Down",
             ) {
                 isReordering = true
-                editingNoteId = null
+                editingNoteItem = null
                 armedDeleteId = null
                 activeScreen = ActiveScreen.FEED
                 renderCurrentScreen()
@@ -556,7 +576,7 @@ class MainActivity : Activity() {
                         displayNotes = emptyList()
                         expandedNoteIds.clear()
                         isReordering = false
-                        editingNoteId = null
+                        editingNoteItem = null
                         armedDeleteId = null
                         activeScreen = ActiveScreen.FEED
                         renderCurrentScreen()
@@ -586,6 +606,193 @@ class MainActivity : Activity() {
             )
         )
         return outer
+    }
+
+    private fun buildEditView(item: NoteItem): View {
+        val outer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+        }
+
+        val titleEdit = EditText(this).apply {
+            setText(item.title)
+            hint = "Title (optional)"
+            setHintTextColor(palette.muted)
+            setTextColor(palette.text)
+            textSize = 16f
+            setTypeface(null, Typeface.BOLD)
+            isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            background = roundedBox(palette.surface, palette.border, dp(12), dp(1))
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+
+        val bodyEdit = EditText(this).apply {
+            setText(item.text)
+            hint = "Note text or link..."
+            setHintTextColor(palette.muted)
+            setTextColor(palette.text)
+            textSize = 15f
+            minLines = 7
+            gravity = Gravity.TOP or Gravity.START
+            inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            background = roundedBox(palette.surface, palette.border, dp(12), dp(1))
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            attachNumberedListWatcher(this)
+        }
+
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(12))
+        }
+
+        val cancelBtn = pillButton("← Cancel", palette.surface, palette.text, palette.border) {
+            hideKeyboard(bodyEdit)
+            editingNoteItem = null
+            activeScreen = ActiveScreen.FEED
+            renderCurrentScreen()
+        }
+
+        val heading = TextView(this).apply {
+            text = "Edit Note"
+            textSize = 19f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(palette.text)
+            setPadding(dp(12), 0, 0, 0)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val saveBtn = pillButton("Save", palette.accent, palette.onAccent, Color.TRANSPARENT) { btn ->
+            val nextTitle = titleEdit.text.toString().trim()
+            val nextText = bodyEdit.text.toString().trim()
+            if (nextTitle.isEmpty() && nextText.isEmpty()) {
+                Toast.makeText(this, "Note cannot be empty", Toast.LENGTH_SHORT).show()
+                return@pillButton
+            }
+            if (!item.isPending && !NoteRepository.isOnline(this)) {
+                Toast.makeText(
+                    this,
+                    "You're offline — editing synced notes requires internet",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return@pillButton
+            }
+
+            btn.isEnabled = false
+            btn.text = "Saving..."
+            hideKeyboard(bodyEdit)
+
+            NoteRepository.updateNoteAsync(
+                context = this,
+                workspaceId = currentWorkspaceId,
+                noteId = item.id,
+                isPending = item.isPending,
+                title = nextTitle,
+                text = nextText,
+                onSuccess = {
+                    val now = System.currentTimeMillis()
+                    if (!item.isPending) {
+                        remoteNotes = remoteNotes.map {
+                            if (it.id == item.id) {
+                                it.copy(title = nextTitle, text = nextText, updatedAtMillis = now)
+                            } else {
+                                it
+                            }
+                        }
+                        WorkspaceConfig.saveCachedNotes(this, currentWorkspaceId, remoteNotes)
+                    }
+                    editingNoteItem = null
+                    activeScreen = ActiveScreen.FEED
+                    renderCurrentScreen()
+                    Toast.makeText(this, "Updated", Toast.LENGTH_SHORT).show()
+                },
+                onError = { err ->
+                    btn.isEnabled = true
+                    btn.text = "Save"
+                    Toast.makeText(this, err, Toast.LENGTH_SHORT).show()
+                }
+            )
+        }
+
+        topBar.addView(cancelBtn)
+        topBar.addView(heading)
+        topBar.addView(saveBtn)
+
+        val toolsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(10), 0, dp(10))
+        }
+
+        val listBtn = smallActionBtn("1. List", palette.surfaceAlt, palette.text) {
+            insertNumberedStart(bodyEdit)
+        }
+        val statusHint = TextView(this).apply {
+            text = if (item.isPending) "Offline note · Saved locally until synced" else "Synced note"
+            textSize = 12f
+            setTextColor(palette.muted)
+            setPadding(dp(10), 0, 0, 0)
+        }
+        toolsRow.addView(listBtn)
+        toolsRow.addView(statusHint)
+
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            isFillViewport = true
+        }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        content.addView(titleEdit)
+        content.addView(toolsRow)
+        content.addView(bodyEdit)
+        scroll.addView(content)
+
+        outer.addView(topBar)
+        outer.addView(
+            scroll,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        )
+
+        mainHandler.post {
+            bodyEdit.requestFocus()
+            bodyEdit.setSelection(bodyEdit.text?.length ?: 0)
+            showKeyboard(bodyEdit)
+        }
+        return outer
+    }
+
+    private fun insertNumberedStart(editText: EditText) {
+        val editable = editText.text ?: return
+        val value = editable.toString()
+        val pos = editText.selectionStart.coerceIn(0, value.length)
+        val lineStart = if (pos > 0) value.lastIndexOf('\n', pos - 1) + 1 else 0
+        val linePrefix = value.substring(lineStart, pos)
+
+        if (linePrefix.trim().isEmpty()) {
+            val prefix = "1. "
+            editable.insert(pos, prefix)
+            editText.setSelection((pos + prefix.length).coerceAtMost(editable.length))
+        } else {
+            val lines = value.split("\n")
+            val hasNumbers = lines.all { it.isBlank() || Regex("""^\d+\.\s.*""").matches(it) }
+            if (!hasNumbers) {
+                var n = 1
+                val formatted = lines.joinToString("\n") { line ->
+                    if (line.isNotBlank()) "${n++}. $line" else line
+                }
+                editText.setText(formatted)
+                editText.setSelection(formatted.length)
+            }
+        }
+        editText.requestFocus()
     }
 
     private fun sectionHeader(text: String): TextView = TextView(this).apply {
@@ -778,6 +985,7 @@ class MainActivity : Activity() {
                 false
             }
         }
+        titleInputRef = titleInput
 
         val composerDivider = View(this).apply {
             setBackgroundColor(palette.border)
@@ -795,6 +1003,9 @@ class MainActivity : Activity() {
             minLines = 3
             maxLines = 6
             gravity = Gravity.TOP or Gravity.START
+            inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             isFocusableInTouchMode = true
             background = null
             setPadding(dp(6), dp(10), dp(6), dp(10))
@@ -806,6 +1017,7 @@ class MainActivity : Activity() {
                 false
             }
         }
+        noteInputRef = noteInput
 
         val composerFoot = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1432,8 +1644,7 @@ class MainActivity : Activity() {
             }
             metaRow.addView(rowSpacer)
 
-            val isEditing = editingNoteId == item.id
-            if (isReordering && !isEditing) {
+            if (isReordering) {
                 val canUp = position > 0 && !item.isPending && !displayNotes[position - 1].isPending
                 val canDown = position < displayNotes.lastIndex && !item.isPending && !displayNotes[position + 1].isPending
 
@@ -1476,7 +1687,7 @@ class MainActivity : Activity() {
                 metaRow.addView(downBtn)
                 metaRow.addView(space(dp(4)))
                 metaRow.addView(bottomBtn)
-            } else if (!isEditing) {
+            } else {
                 val copyBtn = smallActionBtn("Copy", palette.surfaceAlt, palette.text) {
                     val clipText = if (item.title.isNotEmpty()) "${item.title}\n${item.text}" else item.text
                     val clip = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -1485,10 +1696,10 @@ class MainActivity : Activity() {
                 }
 
                 val editBtn = smallActionBtn("Edit", palette.surfaceAlt, palette.text) {
-                    editingNoteId = item.id
+                    editingNoteItem = item
                     armedDeleteId = null
-                    mainHandler.removeCallbacks(pollRunnable)
-                    notifyDataSetChanged()
+                    activeScreen = ActiveScreen.EDIT
+                    renderCurrentScreen()
                 }
 
                 val isArmed = armedDeleteId == item.id
@@ -1528,83 +1739,6 @@ class MainActivity : Activity() {
             }
 
             card.addView(metaRow)
-
-            if (isEditing) {
-                val editTitle = EditText(this@MainActivity).apply {
-                    setText(item.title)
-                    hint = "Title (optional)"
-                    setHintTextColor(palette.muted)
-                    setTextColor(palette.text)
-                    textSize = 15f
-                    setTypeface(null, Typeface.BOLD)
-                    isSingleLine = true
-                    background = roundedBox(palette.bg, palette.border, dp(10), dp(1))
-                    setPadding(dp(10), dp(8), dp(10), dp(8))
-                }
-
-                val editText = EditText(this@MainActivity).apply {
-                    setText(item.text)
-                    hint = "Note text or link..."
-                    setHintTextColor(palette.muted)
-                    setTextColor(palette.text)
-                    textSize = 14.5f
-                    minLines = 2
-                    background = roundedBox(palette.bg, palette.border, dp(10), dp(1))
-                    setPadding(dp(10), dp(8), dp(10), dp(8))
-                    attachNumberedListWatcher(this)
-                }
-
-                val editActions = LinearLayout(this@MainActivity).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.END
-                    setPadding(0, dp(8), 0, 0)
-                }
-
-                val cancelBtn = smallActionBtn("Cancel", palette.surfaceAlt, palette.text) {
-                    editingNoteId = null
-                    mainHandler.postDelayed(pollRunnable, POLL_INTERVAL_MS)
-                    notifyDataSetChanged()
-                }
-
-                val saveEditBtn = smallActionBtn("Save", palette.accent, palette.onAccent) {
-                    val nextTitle = editTitle.text.toString().trim()
-                    val nextText = editText.text.toString().trim()
-                    if (nextTitle.isEmpty() && nextText.isEmpty()) return@smallActionBtn
-
-                    hideKeyboard(editText)
-                    editingNoteId = null
-                    NoteRepository.updateNoteAsync(
-                        context = this@MainActivity,
-                        workspaceId = currentWorkspaceId,
-                        noteId = item.id,
-                        isPending = item.isPending,
-                        title = nextTitle,
-                        text = nextText,
-                        onSuccess = {
-                            mainHandler.postDelayed(pollRunnable, POLL_INTERVAL_MS)
-                            if (item.isPending) {
-                                rebuildDisplayNotes()
-                            } else {
-                                refreshNotes(silent = true)
-                            }
-                        },
-                        onError = { err ->
-                            mainHandler.postDelayed(pollRunnable, POLL_INTERVAL_MS)
-                            showError(err)
-                        }
-                    )
-                }
-
-                editActions.addView(cancelBtn)
-                editActions.addView(space(dp(6)))
-                editActions.addView(saveEditBtn)
-
-                card.addView(editTitle)
-                card.addView(space(dp(6)))
-                card.addView(editText)
-                card.addView(editActions)
-                return card
-            }
 
             if (item.title.isNotEmpty()) {
                 val titleView = TextView(this@MainActivity).apply {

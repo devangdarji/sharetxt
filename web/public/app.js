@@ -16,8 +16,10 @@ import {
 import { firebaseConfig } from "./firebase-config.js";
 
 const THEME_STORAGE_KEY = "sharenote_theme";
-const THEMES = ["light", "dark", "amoled"];
-const THEME_LABELS = { light: "Light", dark: "Dark", amoled: "AMOLED" };
+const DISPLAY_MODE_STORAGE_KEY = "sharenote_display_mode";
+const THEMES = ["system", "amoled", "dark", "light"];
+const THEME_LABELS = { system: "System", amoled: "AMOLED", dark: "Dark", light: "Light" };
+const DISPLAY_MODES = ["preview", "compact", "full"];
 const URL_REGEX = /((?:https?:\/\/|www\.)[^\s<>"']+)/gi;
 const PHONE_REGEX = /(\+?\d[\d\s\-()]{5,}\d)/g;
 const NUMBERED_LINE_REGEX = /^(\s*)(\d{1,3})\.\s+(.*)$/;
@@ -27,6 +29,7 @@ const app = initializeApp(firebaseConfig);
 const db = getFirestore(app);
 
 const syncStatusEl = document.getElementById("sync-status");
+const settingsBtn = document.getElementById("settings-btn");
 const lockBtn = document.getElementById("lock-btn");
 const themeBtn = document.getElementById("theme-btn");
 const themeLabel = document.getElementById("theme-label");
@@ -35,6 +38,17 @@ const keyForm = document.getElementById("key-form");
 const keyInput = document.getElementById("key-input");
 const toggleKeyBtn = document.getElementById("toggle-key-btn");
 const appMain = document.getElementById("app-main");
+const settingsPanel = document.getElementById("settings-panel");
+const settingsBackBtn = document.getElementById("settings-back-btn");
+const themeSelect = document.getElementById("theme-select");
+const displayModeSelect = document.getElementById("display-mode-select");
+const settingsReorderBtn = document.getElementById("settings-reorder-btn");
+const settingsReorderBadge = document.getElementById("settings-reorder-badge");
+const settingsSyncValue = document.getElementById("settings-sync-value");
+const statTotalNotes = document.getElementById("stat-total-notes");
+const statSyncedNotes = document.getElementById("stat-synced-notes");
+const statTotalChars = document.getElementById("stat-total-chars");
+const settingsLogoutBtn = document.getElementById("settings-logout-btn");
 const noteForm = document.getElementById("note-form");
 const titleInput = document.getElementById("title-input");
 const noteInput = document.getElementById("note-input");
@@ -56,22 +70,97 @@ const expandedNoteIds = new Set();
 const openInfoIds = new Set();
 let editingNoteId = null;
 let isReordering = false;
+let isSettingsOpen = false;
+let currentThemePref = "system";
+let currentDisplayMode = "preview";
 let hasSnapshotError = false;
 let toastTimer = null;
+const darkMediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
 
-function initTheme() {
-  const saved = localStorage.getItem(THEME_STORAGE_KEY);
-  const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-  const initial = THEMES.includes(saved) ? saved : (prefersDark ? "dark" : "light");
-  applyTheme(initial);
+function initPreferences() {
+  const savedTheme = localStorage.getItem(THEME_STORAGE_KEY);
+  const initialTheme = THEMES.includes(savedTheme) ? savedTheme : "system";
+  applyTheme(initialTheme);
+
+  const savedDisplay = localStorage.getItem(DISPLAY_MODE_STORAGE_KEY);
+  const initialDisplay = DISPLAY_MODES.includes(savedDisplay) ? savedDisplay : "preview";
+  applyDisplayMode(initialDisplay);
 }
 
-function applyTheme(theme) {
-  document.documentElement.setAttribute("data-theme", theme);
-  localStorage.setItem(THEME_STORAGE_KEY, theme);
-  const next = THEMES[(THEMES.indexOf(theme) + 1) % THEMES.length];
-  themeLabel.textContent = `Theme: ${THEME_LABELS[theme]}`;
+function applyTheme(themePref) {
+  currentThemePref = THEMES.includes(themePref) ? themePref : "system";
+  localStorage.setItem(THEME_STORAGE_KEY, currentThemePref);
+  const resolved = currentThemePref === "system"
+    ? (darkMediaQuery.matches ? "dark" : "light")
+    : currentThemePref;
+  document.documentElement.setAttribute("data-theme", resolved);
+
+  const next = THEMES[(THEMES.indexOf(currentThemePref) + 1) % THEMES.length];
+  themeLabel.textContent = `Theme: ${THEME_LABELS[currentThemePref]}`;
   themeBtn.title = `Switch to ${THEME_LABELS[next]} theme`;
+  if (themeSelect) {
+    themeSelect.value = currentThemePref;
+  }
+}
+
+function applyDisplayMode(mode) {
+  currentDisplayMode = DISPLAY_MODES.includes(mode) ? mode : "preview";
+  localStorage.setItem(DISPLAY_MODE_STORAGE_KEY, currentDisplayMode);
+  if (displayModeSelect) {
+    displayModeSelect.value = currentDisplayMode;
+  }
+  expandedNoteIds.clear();
+  if (currentWorkspaceId) {
+    renderNotes();
+  }
+}
+
+function updateSettingsView() {
+  if (!currentWorkspaceId) return;
+  const totalCount = allNotes.length;
+  const pendingCount = allNotes.filter((n) => n.pending).length;
+  const syncedCount = totalCount - pendingCount;
+  const totalChars = allNotes.reduce(
+    (sum, n) => sum + (n.title ? n.title.length : 0) + (n.text ? n.text.length : 0),
+    0
+  );
+
+  statTotalNotes.textContent = totalCount.toLocaleString();
+  statSyncedNotes.textContent = pendingCount > 0
+    ? `${syncedCount.toLocaleString()} (${pendingCount.toLocaleString()} pending)`
+    : syncedCount.toLocaleString();
+  statTotalChars.textContent = totalChars.toLocaleString();
+  settingsReorderBadge.textContent = isReordering ? "Active" : "Open";
+
+  if (!navigator.onLine) {
+    settingsSyncValue.textContent = pendingCount > 0 ? `Offline (${pendingCount})` : "Offline";
+  } else if (hasSnapshotError) {
+    settingsSyncValue.textContent = "Error";
+  } else if (pendingCount > 0) {
+    settingsSyncValue.textContent = `${pendingCount} pending`;
+  } else {
+    settingsSyncValue.textContent = "Synced";
+  }
+}
+
+function openSettings() {
+  if (!currentWorkspaceId) return;
+  isSettingsOpen = true;
+  editingNoteId = null;
+  updateSettingsView();
+  appMain.classList.add("hidden");
+  settingsPanel.classList.remove("hidden");
+  goTopBtn.classList.add("hidden");
+  window.scrollTo({ top: 0 });
+}
+
+function closeSettings() {
+  isSettingsOpen = false;
+  settingsPanel.classList.add("hidden");
+  if (currentWorkspaceId) {
+    appMain.classList.remove("hidden");
+    renderNotes();
+  }
 }
 
 function showToast(message) {
@@ -109,9 +198,11 @@ function updateSyncBanner() {
   }
   if (hasPending) {
     setSyncStatus("Syncing...", "pending");
+    if (isSettingsOpen) updateSettingsView();
     return;
   }
   setSyncStatus("Synced", "synced");
+  if (isSettingsOpen) updateSettingsView();
 }
 
 function showError(message) {
@@ -135,6 +226,7 @@ function lockWorkspace() {
   openInfoIds.clear();
   editingNoteId = null;
   isReordering = false;
+  isSettingsOpen = false;
   reorderBtn.classList.remove("mini-btn--primary");
   reorderBtn.textContent = "Reorder";
   hasSnapshotError = false;
@@ -150,6 +242,8 @@ function lockWorkspace() {
   emptyState.classList.add("hidden");
   showError("");
   appMain.classList.add("hidden");
+  settingsPanel.classList.add("hidden");
+  settingsBtn.classList.add("hidden");
   lockBtn.classList.add("hidden");
   keyPanel.classList.remove("hidden");
   updateSyncBanner();
@@ -569,28 +663,14 @@ function createNoteElement(note, index, visibleList) {
     editArea.className = "edit-textarea";
     editArea.placeholder = "Note text or link...";
     editArea.value = note.text;
-    editArea.addEventListener("keydown", (e) => handleNumberedEnter(editArea, e));
 
-    const editActions = document.createElement("div");
-    editActions.className = "edit-actions";
-
-    const cancelBtn = document.createElement("button");
-    cancelBtn.type = "button";
-    cancelBtn.className = "mini-btn";
-    cancelBtn.textContent = "Cancel";
-    cancelBtn.addEventListener("click", () => {
-      editingNoteId = null;
-      renderNotes();
-    });
-
-    const updateBtn = document.createElement("button");
-    updateBtn.type = "button";
-    updateBtn.className = "mini-btn mini-btn--primary";
-    updateBtn.textContent = "Save";
-    updateBtn.addEventListener("click", () => {
+    const commitEdit = () => {
       const nextTitle = editTitle.value.trim();
       const nextText = editArea.value.trim();
-      if (!nextText && !nextTitle) return;
+      if (!nextText && !nextTitle) {
+        showToast("Note cannot be empty");
+        return;
+      }
 
       editingNoteId = null;
       updateDoc(doc(db, "workspaces", currentWorkspaceId, "notes", note.id), {
@@ -600,14 +680,73 @@ function createNoteElement(note, index, visibleList) {
       })
         .then(() => showToast(navigator.onLine ? "Updated" : "Updated offline · Will sync"))
         .catch((err) => showError(`Update failed: ${err.message}`));
+    };
+
+    const cancelEdit = () => {
+      editingNoteId = null;
+      renderNotes();
+    };
+
+    editTitle.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        cancelEdit();
+      }
     });
 
-    editActions.appendChild(cancelBtn);
-    editActions.appendChild(updateBtn);
+    editArea.addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+        e.preventDefault();
+        commitEdit();
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        cancelEdit();
+        return;
+      }
+      handleNumberedEnter(editArea, e);
+    });
+
+    const editActions = document.createElement("div");
+    editActions.className = "edit-actions";
+
+    const editListBtn = document.createElement("button");
+    editListBtn.type = "button";
+    editListBtn.className = "mini-btn";
+    editListBtn.textContent = "1. List";
+    editListBtn.title = "Start numbered list";
+    editListBtn.addEventListener("click", () => insertNumberedStart(editArea));
+
+    const editActionsRight = document.createElement("div");
+    editActionsRight.className = "edit-actions-right";
+
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "mini-btn";
+    cancelBtn.textContent = "Cancel";
+    cancelBtn.addEventListener("click", cancelEdit);
+
+    const updateBtn = document.createElement("button");
+    updateBtn.type = "button";
+    updateBtn.className = "mini-btn mini-btn--primary";
+    updateBtn.textContent = "Save";
+    updateBtn.addEventListener("click", commitEdit);
+
+    editActionsRight.appendChild(cancelBtn);
+    editActionsRight.appendChild(updateBtn);
+    editActions.appendChild(editListBtn);
+    editActions.appendChild(editActionsRight);
     editBox.appendChild(editTitle);
     editBox.appendChild(editArea);
     editBox.appendChild(editActions);
     article.appendChild(editBox);
+
+    queueMicrotask(() => {
+      editArea.focus();
+      const len = editArea.value.length;
+      editArea.setSelectionRange(len, len);
+    });
     return article;
   }
 
@@ -619,18 +758,34 @@ function createNoteElement(note, index, visibleList) {
   }
 
   if (note.text) {
-    const isLong = note.text.length > 260 || note.text.split("\n").length > 5;
+    const hasTitle = Boolean(note.title);
     const isExpanded = expandedNoteIds.has(note.id);
+    let isCollapsible = false;
 
-    const content = document.createElement("div");
-    content.className =
-      isLong && !isExpanded
-        ? "note-content note-content--collapsed"
-        : "note-content";
-    renderNoteContent(content, note.text);
-    article.appendChild(content);
+    if (currentDisplayMode === "full") {
+      isCollapsible = false;
+    } else if (currentDisplayMode === "compact") {
+      isCollapsible = hasTitle ? true : (note.text.length > 100 || note.text.includes("\n"));
+    } else {
+      isCollapsible = note.text.length > 260 || note.text.split("\n").length > 5;
+    }
 
-    if (isLong) {
+    const showBody = currentDisplayMode !== "compact" || !hasTitle || isExpanded;
+
+    if (showBody) {
+      const content = document.createElement("div");
+      if (isCollapsible && !isExpanded) {
+        content.className = currentDisplayMode === "compact"
+          ? "note-content note-content--compact"
+          : "note-content note-content--collapsed";
+      } else {
+        content.className = "note-content";
+      }
+      renderNoteContent(content, note.text);
+      article.appendChild(content);
+    }
+
+    if (isCollapsible) {
       const moreBtn = document.createElement("button");
       moreBtn.type = "button";
       moreBtn.className = "mini-btn view-more-btn";
@@ -686,12 +841,15 @@ function connectWorkspace(workspaceId) {
   currentWorkspaceId = workspaceId;
   editingNoteId = null;
   isReordering = false;
+  isSettingsOpen = false;
   reorderBtn.classList.remove("mini-btn--primary");
   reorderBtn.textContent = "Reorder";
   hasSnapshotError = false;
   keyInput.value = "";
   keyPanel.classList.add("hidden");
+  settingsPanel.classList.add("hidden");
   appMain.classList.remove("hidden");
+  settingsBtn.classList.remove("hidden");
   lockBtn.classList.remove("hidden");
   showError("");
   setSyncStatus(navigator.onLine ? "Syncing..." : "Offline · Not synced", "pending");
@@ -724,6 +882,7 @@ function connectWorkspace(workspaceId) {
         .sort((a, b) => noteSortKey(b) - noteSortKey(a));
       updateSyncBanner();
       renderNotes();
+      if (isSettingsOpen) updateSettingsView();
     },
     (err) => {
       hasSnapshotError = true;
@@ -766,11 +925,39 @@ function saveManualNote() {
 }
 
 themeBtn.addEventListener("click", () => {
-  const current = document.documentElement.getAttribute("data-theme");
-  const idx = THEMES.indexOf(current);
+  const idx = THEMES.indexOf(currentThemePref);
   const next = THEMES[(idx + 1) % THEMES.length];
   applyTheme(next);
 });
+
+darkMediaQuery.addEventListener("change", () => {
+  if (currentThemePref === "system") {
+    applyTheme("system");
+  }
+});
+
+settingsBtn.addEventListener("click", () => {
+  if (isSettingsOpen) {
+    closeSettings();
+  } else {
+    openSettings();
+  }
+});
+
+settingsBackBtn.addEventListener("click", closeSettings);
+themeSelect.addEventListener("change", () => applyTheme(themeSelect.value));
+displayModeSelect.addEventListener("change", () => applyDisplayMode(displayModeSelect.value));
+
+settingsReorderBtn.addEventListener("click", () => {
+  isReordering = true;
+  editingNoteId = null;
+  reorderBtn.classList.add("mini-btn--primary");
+  reorderBtn.textContent = "Done";
+  closeSettings();
+  showToast("Reorder your notes, then tap Done to save");
+});
+
+settingsLogoutBtn.addEventListener("click", lockWorkspace);
 
 lockBtn.addEventListener("click", lockWorkspace);
 
@@ -780,6 +967,11 @@ reorderBtn.addEventListener("click", () => {
   reorderBtn.classList.toggle("mini-btn--primary", isReordering);
   reorderBtn.textContent = isReordering ? "Done" : "Reorder";
   renderNotes();
+  showToast(
+    isReordering
+      ? "Reorder your notes, then tap Done to save"
+      : "Order saved"
+  );
 });
 
 toggleKeyBtn.addEventListener("click", () => {
@@ -818,7 +1010,7 @@ goTopBtn.addEventListener("click", () => {
   setTimeout(() => noteInput.focus(), 250);
 });
 window.addEventListener("scroll", () => {
-  if (!currentWorkspaceId) {
+  if (!currentWorkspaceId || isSettingsOpen) {
     goTopBtn.classList.add("hidden");
     return;
   }
@@ -827,5 +1019,5 @@ window.addEventListener("scroll", () => {
 window.addEventListener("online", updateSyncBanner);
 window.addEventListener("offline", updateSyncBanner);
 
-initTheme();
+initPreferences();
 keyInput.focus();

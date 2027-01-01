@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./style.css?v=8" />
+  <link rel="stylesheet" href="./style.css?v=9" />
 </head>
 <body>
   <div class="ambient" aria-hidden="true"></div>
@@ -26,6 +26,9 @@
       </div>
 
       <div class="topbar-actions">
+        <button id="settings-btn" class="icon-pill hidden" type="button" title="Settings">
+          <span>Settings</span>
+        </button>
         <button id="lock-btn" class="icon-pill hidden" type="button" title="Lock & clear session">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <rect x="3" y="11" width="18" height="11" rx="2" />
@@ -34,7 +37,7 @@
           <span>Lock</span>
         </button>
         <button id="theme-btn" class="icon-pill" type="button" aria-label="Toggle theme">
-          <span id="theme-label">Dark</span>
+          <span id="theme-label">System</span>
         </button>
       </div>
     </header>
@@ -117,6 +120,87 @@
         <p class="empty-sub">Share text or a link from Android, or save one above.</p>
       </div>
     </main>
+
+    <section id="settings-panel" class="settings-panel hidden" aria-label="Settings">
+      <div class="settings-head">
+        <button id="settings-back-btn" class="icon-pill" type="button">← Back</button>
+        <h2>Settings</h2>
+      </div>
+
+      <h3 class="settings-section-title">Appearance</h3>
+      <div class="settings-group">
+        <label class="setting-row" for="theme-select">
+          <div class="setting-top">
+            <span class="setting-title">Theme</span>
+            <select id="theme-select" class="setting-select">
+              <option value="system">System</option>
+              <option value="amoled">AMOLED Black</option>
+              <option value="dark">Dark</option>
+              <option value="light">Light</option>
+            </select>
+          </div>
+          <p class="setting-sub">System, AMOLED Black, Dark, or Light</p>
+        </label>
+
+        <label class="setting-row" for="display-mode-select">
+          <div class="setting-top">
+            <span class="setting-title">Note Display</span>
+            <select id="display-mode-select" class="setting-select">
+              <option value="preview">Title + Preview</option>
+              <option value="compact">Title Only (2 lines if untitled)</option>
+              <option value="full">Full Note</option>
+            </select>
+          </div>
+          <p class="setting-sub">Title + Preview, Title Only (2 lines if untitled), or Full</p>
+        </label>
+      </div>
+
+      <h3 class="settings-section-title">Notes &amp; Sync</h3>
+      <div class="settings-group">
+        <button id="settings-reorder-btn" class="setting-row setting-row--btn" type="button">
+          <div class="setting-top">
+            <span class="setting-title">Reorder Notes</span>
+            <span id="settings-reorder-badge" class="setting-badge">Open</span>
+          </div>
+          <p class="setting-sub">Move notes to Top, Bottom, Up, or Down</p>
+        </button>
+
+        <div class="setting-row">
+          <div class="setting-top">
+            <span class="setting-title">Sync Status</span>
+            <span id="settings-sync-value" class="setting-badge">Synced</span>
+          </div>
+          <p class="setting-sub">Changes in this tab queue automatically offline and sync once online.</p>
+        </div>
+      </div>
+
+      <h3 class="settings-section-title">Statistics</h3>
+      <div class="stats-card">
+        <div class="stat-row">
+          <span class="stat-label">Total Saved Notes</span>
+          <span id="stat-total-notes" class="stat-value">0</span>
+        </div>
+        <div class="stat-row">
+          <span class="stat-label">Synced Notes</span>
+          <span id="stat-synced-notes" class="stat-value">0</span>
+        </div>
+        <div class="stat-row">
+          <span class="stat-label">Total Characters Saved</span>
+          <span id="stat-total-chars" class="stat-value">0</span>
+        </div>
+      </div>
+
+      <h3 class="settings-section-title">Workspace</h3>
+      <div class="settings-group">
+        <button id="settings-logout-btn" class="setting-row setting-row--btn" type="button">
+          <div class="setting-top">
+            <span class="setting-title">Logout from Workspace</span>
+            <span class="setting-badge">Logout</span>
+          </div>
+          <p class="setting-sub">Clears the access code from this browser tab</p>
+        </button>
+      </div>
+    </section>
   </div>
 
   <button id="go-top-btn" class="go-top-btn hidden" type="button" title="Go to top to add a note">
@@ -125,6 +209,6 @@
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script type="module" src="./app.js?v=9"></script>
+  <script type="module" src="./app.js?v=10"></script>
 </body>
 </html>
