@@ -352,6 +352,27 @@ function insertNumberedStart(textarea) {
   textarea.focus();
 }
 
+async function moveNoteToEdge(visibleList, index, toTop) {
+  const note = visibleList[index];
+  if (!note || !currentWorkspaceId || allNotes.length < 2) return;
+  if (toTop && index === 0) return;
+  if (!toTop && index === visibleList.length - 1) return;
+
+  const orders = allNotes.map((n) => noteSortKey(n));
+  const targetOrder = toTop ? Math.max(...orders) + 1 : Math.min(...orders) - 1;
+  note.order = targetOrder;
+  allNotes.sort((x, y) => noteSortKey(y) - noteSortKey(x));
+  renderNotes();
+
+  try {
+    await updateDoc(doc(db, "workspaces", currentWorkspaceId, "notes", note.id), {
+      order: targetOrder,
+    });
+  } catch (err) {
+    showError(`Reorder failed: ${err.message}`);
+  }
+}
+
 async function swapNotesOrder(visibleList, indexA, indexB) {
   const a = visibleList[indexA];
   const b = visibleList[indexB];
@@ -422,6 +443,14 @@ function createNoteElement(note, index, visibleList) {
   const isEditing = editingNoteId === note.id;
 
   if (isReordering && !isEditing) {
+    const topBtn = document.createElement("button");
+    topBtn.type = "button";
+    topBtn.className = "mini-btn";
+    topBtn.textContent = "Top";
+    topBtn.title = "Send to top";
+    topBtn.disabled = index === 0;
+    topBtn.addEventListener("click", () => moveNoteToEdge(visibleList, index, true));
+
     const upBtn = document.createElement("button");
     upBtn.type = "button";
     upBtn.className = "mini-btn";
@@ -438,8 +467,18 @@ function createNoteElement(note, index, visibleList) {
     downBtn.disabled = index === visibleList.length - 1;
     downBtn.addEventListener("click", () => swapNotesOrder(visibleList, index, index + 1));
 
+    const bottomBtn = document.createElement("button");
+    bottomBtn.type = "button";
+    bottomBtn.className = "mini-btn";
+    bottomBtn.textContent = "Bottom";
+    bottomBtn.title = "Send to bottom";
+    bottomBtn.disabled = index === visibleList.length - 1;
+    bottomBtn.addEventListener("click", () => moveNoteToEdge(visibleList, index, false));
+
+    actions.appendChild(topBtn);
     actions.appendChild(upBtn);
     actions.appendChild(downBtn);
+    actions.appendChild(bottomBtn);
   } else if (!isEditing) {
     const copyBtn = document.createElement("button");
     copyBtn.type = "button";

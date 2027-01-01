@@ -349,6 +349,23 @@ object NoteRepository {
         }
     }
 
+    fun updateSingleOrderAsync(
+        workspaceId: String,
+        noteId: String,
+        order: Long,
+        onSuccess: () -> Unit,
+        onError: (String) -> Unit,
+    ) {
+        executor.execute {
+            try {
+                updateOrderSync(workspaceId, noteId, order)
+                mainHandler.post(onSuccess)
+            } catch (e: Exception) {
+                mainHandler.post { onError(e.message ?: "Reorder failed") }
+            }
+        }
+    }
+
     fun updateNoteAsync(
         context: Context,
         workspaceId: String,

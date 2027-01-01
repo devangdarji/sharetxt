@@ -1,9 +1,7 @@
 package com.sharenote.app
 
-import android.annotation.TargetApi
 import android.app.Activity
 import android.app.AlertDialog
-import android.app.KeyguardManager
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -12,14 +10,11 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.hardware.biometrics.BiometricManager
-import android.hardware.biometrics.BiometricPrompt
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
 import android.text.Editable
@@ -50,6 +45,7 @@ import android.widget.ListView
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -78,7 +74,7 @@ class MainActivity : Activity() {
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             mainHandler.post {
-                if (canShowFeed()) {
+                if (currentWorkspaceId.isNotEmpty()) {
                     refreshNotes(silent = false)
                 }
             }
@@ -93,11 +89,6 @@ class MainActivity : Activity() {
 
     private var currentWorkspaceId: String = ""
     private var activeScreen: ActiveScreen = ActiveScreen.FEED
-    private var isAppLocked: Boolean = false
-    private var shouldAutoPromptLock: Boolean = true
-    private var isAuthInProgress: Boolean = false
-    private var authCancellation: CancellationSignal? = null
-    private var lockErrorText: String? = null
 
     private var remoteNotes: List<NoteItem> = emptyList()
     private var displayNotes: List<NoteItem> = emptyList()
@@ -147,24 +138,8 @@ class MainActivity : Activity() {
         currentWorkspaceId = WorkspaceConfig.get(this)
         if (currentWorkspaceId.isNotEmpty()) {
             remoteNotes = WorkspaceConfig.loadCachedNotes(this, currentWorkspaceId)
-            if (AppSettings.getLockMode(this) != AppLockMode.OFF) {
-                isAppLocked = true
-                shouldAutoPromptLock = true
-            }
         }
         renderCurrentScreen()
-    }
-
-    override fun onStart() {
-        super.onStart()
-        if (currentWorkspaceId.isNotEmpty() &&
-            isAppLocked &&
-            shouldAutoPromptLock &&
-            AppSettings.getLockMode(this) == AppLockMode.BIOMETRIC
-        ) {
-            shouldAutoPromptLock = false
-            launchBiometricOrCredentialUnlock()
-        }
     }
 
     override fun onResume() {
@@ -184,27 +159,9 @@ class MainActivity : Activity() {
         super.onPause()
     }
 
-    override fun onStop() {
-        if (!isAuthInProgress &&
-            currentWorkspaceId.isNotEmpty() &&
-            AppSettings.getLockMode(this) != AppLockMode.OFF
-        ) {
-            isAppLocked = true
-            shouldAutoPromptLock = true
-            lockErrorText = null
-            renderCurrentScreen()
-        }
-        super.onStop()
-    }
-
-    override fun onDestroy() {
-        authCancellation?.cancel()
-        super.onDestroy()
-    }
-
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
-        if (activeScreen == ActiveScreen.SETTINGS && currentWorkspaceId.isNotEmpty() && !isAppLocked) {
+        if (activeScreen == ActiveScreen.SETTINGS && currentWorkspaceId.isNotEmpty()) {
             activeScreen = ActiveScreen.FEED
             renderCurrentScreen()
             return
@@ -212,24 +169,8 @@ class MainActivity : Activity() {
         super.onBackPressed()
     }
 
-    @Suppress("DEPRECATION")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQ_DEVICE_CREDENTIAL) {
-            isAuthInProgress = false
-            if (resultCode == RESULT_OK) {
-                lockErrorText = null
-                isAppLocked = false
-                renderCurrentScreen()
-            } else {
-                lockErrorText = "Authentication cancelled"
-                renderCurrentScreen()
-            }
-        }
-    }
-
     private fun canShowFeed(): Boolean =
-        currentWorkspaceId.isNotEmpty() && !isAppLocked && activeScreen == ActiveScreen.FEED
+        currentWorkspaceId.isNotEmpty() && activeScreen == ActiveScreen.FEED
 
     private fun shouldPollNotes(): Boolean =
         canShowFeed() && editingNoteId == null && !hasActiveSelection()
@@ -331,117 +272,12 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun showAppLockDialog() {
-        val modes = AppLockMode.entries.toTypedArray()
-        val labels = modes.map { it.label }.toTypedArray()
-        val currentIdx = modes.indexOf(AppSettings.getLockMode(this)).coerceAtLeast(0)
-
-        AlertDialog.Builder(this, dialogStyle())
-            .setTitle("App Lock")
-            .setSingleChoiceItems(labels, currentIdx) { dialog, which ->
-                dialog.dismiss()
-                val chosen = modes[which]
-                if (chosen == AppLockMode.BIOMETRIC && !canUseDeviceCredential()) {
-                    Toast.makeText(
-                        this,
-                        "Set a phone PIN/fingerprint in device settings first, or choose Access Code.",
-                        Toast.LENGTH_LONG
-                    ).show()
-                    return@setSingleChoiceItems
-                }
-                AppSettings.setLockMode(this, chosen)
-                renderCurrentScreen()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun canUseDeviceCredential(): Boolean {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val bm = getSystemService(BiometricManager::class.java) ?: return false
-            val auths = BiometricManager.Authenticators.BIOMETRIC_WEAK or
-                BiometricManager.Authenticators.DEVICE_CREDENTIAL
-            return bm.canAuthenticate(auths) == BiometricManager.BIOMETRIC_SUCCESS
-        }
-        val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager ?: return false
-        return km.isDeviceSecure
-    }
-
-    private fun launchBiometricOrCredentialUnlock() {
-        if (isAuthInProgress) return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            launchApi30BiometricPrompt()
-        } else {
-            launchLegacyDeviceCredential()
-        }
-    }
-
-    @TargetApi(Build.VERSION_CODES.R)
-    private fun launchApi30BiometricPrompt() {
-        val bm = getSystemService(BiometricManager::class.java)
-        val auths = BiometricManager.Authenticators.BIOMETRIC_WEAK or
-            BiometricManager.Authenticators.DEVICE_CREDENTIAL
-        if (bm == null || bm.canAuthenticate(auths) != BiometricManager.BIOMETRIC_SUCCESS) {
-            lockErrorText = "No fingerprint or screen lock found. Unlock with your access code."
-            renderCurrentScreen()
-            return
-        }
-
-        isAuthInProgress = true
-        val cancel = CancellationSignal()
-        authCancellation = cancel
-        val prompt = BiometricPrompt.Builder(this)
-            .setTitle("Unlock Sharetxt")
-            .setSubtitle("Use your fingerprint or phone PIN")
-            .setAllowedAuthenticators(auths)
-            .build()
-
-        prompt.authenticate(
-            cancel,
-            mainExecutor,
-            object : BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
-                    isAuthInProgress = false
-                    lockErrorText = null
-                    isAppLocked = false
-                    renderCurrentScreen()
-                }
-
-                override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
-                    isAuthInProgress = false
-                    lockErrorText = errString?.toString() ?: "Authentication cancelled"
-                    renderCurrentScreen()
-                }
-            }
-        )
-    }
-
-    @Suppress("DEPRECATION")
-    private fun launchLegacyDeviceCredential() {
-        val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
-        val intent = km?.createConfirmDeviceCredentialIntent(
-            "Unlock Sharetxt",
-            "Confirm your screen lock"
-        )
-        if (intent == null) {
-            lockErrorText = "No screen lock found. Unlock with your access code."
-            renderCurrentScreen()
-            return
-        }
-        isAuthInProgress = true
-        startActivityForResult(intent, REQ_DEVICE_CREDENTIAL)
-    }
-
     private fun renderCurrentScreen() {
         rootView.removeAllViews()
         when {
             currentWorkspaceId.isEmpty() -> {
                 mainHandler.removeCallbacks(pollRunnable)
-                rootView.addView(buildGateView(isUnlockExisting = false))
-            }
-            isAppLocked -> {
-                mainHandler.removeCallbacks(pollRunnable)
-                rootView.addView(buildGateView(isUnlockExisting = true))
+                rootView.addView(buildGateView())
             }
             activeScreen == ActiveScreen.SETTINGS -> {
                 mainHandler.removeCallbacks(pollRunnable)
@@ -457,10 +293,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun buildGateView(isUnlockExisting: Boolean): View {
-        val lockMode = AppSettings.getLockMode(this)
-        val showBiometricButton = isUnlockExisting && lockMode == AppLockMode.BIOMETRIC
-
+    private fun buildGateView(): View {
         val wrapper = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -474,47 +307,17 @@ class MainActivity : Activity() {
         }
 
         val title = TextView(this).apply {
-            text = if (isUnlockExisting) "Sharetxt Locked" else "Sharetxt"
+            text = "Sharetxt"
             textSize = 20f
             setTypeface(null, Typeface.BOLD)
             setTextColor(palette.text)
         }
 
         val subtitle = TextView(this).apply {
-            text = when {
-                showBiometricButton ->
-                    "Unlock with your fingerprint/phone PIN or enter your access code. Silent sharing still works."
-                isUnlockExisting ->
-                    "Enter your access code to open notes. Silent sharing still works."
-                else ->
-                    "Enter your access code once. Saved on this phone for silent sharing."
-            }
+            text = "Enter your access code once. Saved on this phone for silent sharing."
             textSize = 13.5f
             setTextColor(palette.muted)
             setPadding(0, dp(8), 0, dp(16))
-        }
-
-        card.addView(title)
-        card.addView(subtitle)
-
-        if (showBiometricButton) {
-            val bioBtn = pillButton(
-                "Unlock with Fingerprint / PIN",
-                palette.accent,
-                palette.onAccent,
-                Color.TRANSPARENT
-            ) {
-                lockErrorText = null
-                launchBiometricOrCredentialUnlock()
-            }
-            card.addView(
-                bioBtn,
-                LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                )
-            )
-            card.addView(space(dp(14)))
         }
 
         val codeInput = EditText(this).apply {
@@ -531,8 +334,7 @@ class MainActivity : Activity() {
         val errorLabel = TextView(this).apply {
             textSize = 12.5f
             setTextColor(palette.danger)
-            text = lockErrorText.orEmpty()
-            visibility = if (lockErrorText.isNullOrEmpty()) View.GONE else View.VISIBLE
+            visibility = View.GONE
             setPadding(0, dp(8), 0, 0)
         }
 
@@ -558,12 +360,7 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, 0, 1f)
         }
 
-        val openBtn = pillButton(
-            if (isUnlockExisting) "Unlock" else "Open",
-            if (showBiometricButton) palette.surfaceAlt else palette.accent,
-            if (showBiometricButton) palette.text else palette.onAccent,
-            if (showBiometricButton) palette.border else Color.TRANSPARENT
-        ) {
+        val openBtn = pillButton("Open", palette.accent, palette.onAccent, Color.TRANSPARENT) {
             val entered = codeInput.text.toString().trim()
             when {
                 entered.isEmpty() -> {
@@ -574,19 +371,11 @@ class MainActivity : Activity() {
                     errorLabel.text = "Code cannot contain '/'"
                     errorLabel.visibility = View.VISIBLE
                 }
-                isUnlockExisting && entered != currentWorkspaceId -> {
-                    errorLabel.text = "Incorrect access code"
-                    errorLabel.visibility = View.VISIBLE
-                }
                 else -> {
                     hideKeyboard(codeInput)
-                    lockErrorText = null
-                    if (!isUnlockExisting) {
-                        WorkspaceConfig.set(this, entered)
-                        currentWorkspaceId = entered
-                        remoteNotes = WorkspaceConfig.loadCachedNotes(this, entered)
-                    }
-                    isAppLocked = false
+                    WorkspaceConfig.set(this, entered)
+                    currentWorkspaceId = entered
+                    remoteNotes = WorkspaceConfig.loadCachedNotes(this, entered)
                     activeScreen = ActiveScreen.FEED
                     renderCurrentScreen()
                 }
@@ -597,6 +386,8 @@ class MainActivity : Activity() {
         actionRow.addView(spacer)
         actionRow.addView(openBtn)
 
+        card.addView(title)
+        card.addView(subtitle)
         card.addView(codeInput)
         card.addView(errorLabel)
         card.addView(actionRow)
@@ -673,76 +464,98 @@ class MainActivity : Activity() {
         content.addView(
             settingRow(
                 title = "Reorder Notes",
-                value = if (isReordering) "Active" else "Off",
-                subtitle = "Move notes up or down and sync order across devices",
+                value = if (isReordering) "Active" else "Open",
+                subtitle = "Move notes to Top, Bottom, Up, or Down",
             ) {
                 isReordering = true
                 editingNoteId = null
                 armedDeleteId = null
                 activeScreen = ActiveScreen.FEED
                 renderCurrentScreen()
+                Toast.makeText(
+                    this,
+                    "Reorder your notes, then tap Done to save",
+                    Toast.LENGTH_SHORT
+                ).show()
             }
         )
         content.addView(space(dp(8)))
-        val pendingCount = PendingNotesStore.getForWorkspace(this, currentWorkspaceId).size
+        val pendingList = PendingNotesStore.getForWorkspace(this, currentWorkspaceId)
+        val pendingCount = pendingList.size
+        val syncLabel = when {
+            !NoteRepository.isOnline(this) && pendingCount > 0 -> "Offline ($pendingCount)"
+            !NoteRepository.isOnline(this) -> "Offline"
+            pendingCount > 0 -> "$pendingCount pending"
+            else -> "Synced"
+        }
         content.addView(
             settingRow(
-                title = "Offline Queue",
-                value = if (pendingCount == 0) "Synced" else "$pendingCount pending",
-                subtitle = "Offline notes save locally and auto-sync when online",
+                title = "Sync Notes",
+                value = syncLabel,
+                subtitle = "Notes auto-sync when online. Tap to sync right now.",
             ) {
-                activeScreen = ActiveScreen.FEED
-                renderCurrentScreen()
+                if (!NoteRepository.isOnline(this)) {
+                    Toast.makeText(this, "You're offline — will sync automatically when online", Toast.LENGTH_SHORT).show()
+                    return@settingRow
+                }
+                Toast.makeText(this, "Syncing...", Toast.LENGTH_SHORT).show()
+                NoteRepository.flushAndFetchAsync(
+                    context = this,
+                    workspaceId = currentWorkspaceId,
+                    onSuccess = { fetched ->
+                        remoteNotes = fetched
+                        renderCurrentScreen()
+                        Toast.makeText(this, "Synced", Toast.LENGTH_SHORT).show()
+                    },
+                    onError = { err ->
+                        Toast.makeText(this, err, Toast.LENGTH_SHORT).show()
+                    }
+                )
             }
         )
+
+        // Section: Statistics
+        val allLoaded = pendingList + remoteNotes
+        val totalCount = allLoaded.size
+        val syncedCount = remoteNotes.size
+        val totalChars = allLoaded.sumOf { it.title.length + it.text.length }
+        val numFmt = NumberFormat.getIntegerInstance()
 
         content.addView(space(dp(18)))
-        content.addView(sectionHeader("Security"))
+        content.addView(sectionHeader("Statistics"))
         content.addView(
-            settingRow(
-                title = "App Lock",
-                value = AppSettings.getLockMode(this).label,
-                subtitle = "Lock app opening with Fingerprint/PIN or Access Code",
-            ) {
-                showAppLockDialog()
-            }
+            statsCard(
+                listOf(
+                    "Total Saved Notes" to numFmt.format(totalCount),
+                    "Synced Notes" to if (pendingCount > 0) {
+                        "${numFmt.format(syncedCount)} (${numFmt.format(pendingCount)} pending)"
+                    } else {
+                        numFmt.format(syncedCount)
+                    },
+                    "Total Characters Saved" to numFmt.format(totalChars),
+                )
+            )
         )
 
-        if (AppSettings.getLockMode(this) != AppLockMode.OFF) {
-            content.addView(space(dp(8)))
-            content.addView(
-                settingRow(
-                    title = "Lock App Now",
-                    value = "Lock",
-                    subtitle = "Require unlock immediately",
-                ) {
-                    isAppLocked = true
-                    shouldAutoPromptLock = false
-                    lockErrorText = null
-                    renderCurrentScreen()
-                }
-            )
-        }
-
-        content.addView(space(dp(8)))
+        // Section: Workspace
+        content.addView(space(dp(18)))
+        content.addView(sectionHeader("Workspace"))
         content.addView(
             settingRow(
-                title = "Change / Clear Access Code",
-                value = "Reset",
-                subtitle = "Clears saved workspace code and cached notes from phone",
-                isDanger = true,
+                title = "Logout from Workspace",
+                value = "Logout",
+                subtitle = "Clears saved access code and cached notes from this phone",
             ) {
                 AlertDialog.Builder(this, dialogStyle())
-                    .setTitle("Clear Access Code?")
-                    .setMessage("Silent sharing will pause until you enter a code again.")
-                    .setPositiveButton("Clear") { _, _ ->
+                    .setTitle("Logout from Workspace?")
+                    .setMessage("Silent sharing will pause until you enter an access code again.")
+                    .setPositiveButton("Logout") { _, _ ->
                         WorkspaceConfig.clear(this)
                         currentWorkspaceId = ""
                         remoteNotes = emptyList()
                         displayNotes = emptyList()
                         expandedNoteIds.clear()
                         isReordering = false
-                        isAppLocked = false
                         editingNoteId = null
                         armedDeleteId = null
                         activeScreen = ActiveScreen.FEED
@@ -783,11 +596,56 @@ class MainActivity : Activity() {
         setPadding(dp(4), 0, 0, dp(8))
     }
 
+    private fun statsCard(rows: List<Pair<String, String>>): View {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBox(palette.surface, palette.border, dp(14), dp(1))
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+        }
+
+        rows.forEachIndexed { index, (label, statVal) ->
+            if (index > 0) {
+                card.addView(
+                    View(this).apply {
+                        setBackgroundColor(palette.border)
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            1
+                        )
+                    }
+                )
+            }
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(8), 0, dp(8))
+            }
+            val left = TextView(this).apply {
+                text = label
+                textSize = 14f
+                setTextColor(palette.text)
+            }
+            val mid = View(this).apply {
+                layoutParams = LinearLayout.LayoutParams(0, 0, 1f)
+            }
+            val right = TextView(this).apply {
+                text = statVal
+                textSize = 14f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(palette.text)
+            }
+            row.addView(left)
+            row.addView(mid)
+            row.addView(right)
+            card.addView(row)
+        }
+        return card
+    }
+
     private fun settingRow(
         title: String,
         value: String,
         subtitle: String,
-        isDanger: Boolean = false,
         onClick: () -> Unit,
     ): View {
         val row = LinearLayout(this).apply {
@@ -808,7 +666,7 @@ class MainActivity : Activity() {
             text = title
             textSize = 15f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(if (isDanger) palette.danger else palette.text)
+            setTextColor(palette.text)
         }
 
         val spacer = View(this).apply {
@@ -819,13 +677,8 @@ class MainActivity : Activity() {
             text = value
             textSize = 12.5f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(if (isDanger) palette.danger else palette.link)
-            background = roundedBox(
-                if (isDanger) palette.dangerBg else palette.surfaceAlt,
-                Color.TRANSPARENT,
-                dp(8),
-                0
-            )
+            setTextColor(palette.link)
+            background = roundedBox(palette.surfaceAlt, Color.TRANSPARENT, dp(8), 0)
             setPadding(dp(9), dp(3), dp(9), dp(3))
         }
 
@@ -1055,14 +908,11 @@ class MainActivity : Activity() {
             isReordering = false
             updateDoneReorderBtn()
             notesAdapter?.notifyDataSetChanged()
+            Toast.makeText(this, "Order saved", Toast.LENGTH_SHORT).show()
         }.apply {
             visibility = if (isReordering) View.VISIBLE else View.GONE
         }
         doneReorderBtn = doneBtn
-
-        val refreshBtn = pillButton("Sync", palette.surface, palette.text, palette.border) {
-            refreshNotes(silent = false)
-        }
 
         val settingsBtn = pillButton("Settings", palette.surfaceAlt, palette.text, palette.border) {
             activeScreen = ActiveScreen.SETTINGS
@@ -1074,8 +924,6 @@ class MainActivity : Activity() {
         topBar.addView(addBtnHeader)
         topBar.addView(space(dp(6)))
         topBar.addView(doneBtn)
-        topBar.addView(space(dp(6)))
-        topBar.addView(refreshBtn)
         topBar.addView(space(dp(6)))
         topBar.addView(settingsBtn)
 
@@ -1212,6 +1060,37 @@ class MainActivity : Activity() {
             orderA = nextA,
             idB = itemB.id,
             orderB = nextB,
+            onSuccess = {},
+            onError = { err -> showError(err) }
+        )
+    }
+
+    private fun moveNoteToEdge(position: Int, toTop: Boolean) {
+        if (position !in displayNotes.indices) return
+        val item = displayNotes[position]
+        if (item.isPending) {
+            Toast.makeText(this, "Wait for pending note to sync first", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val remoteOnly = displayNotes.filterNot { it.isPending }
+        if (remoteOnly.size < 2) return
+
+        val nextOrder = if (toTop) {
+            (remoteOnly.maxOfOrNull { it.sortKey() } ?: System.currentTimeMillis()) + 1L
+        } else {
+            (remoteOnly.minOfOrNull { it.sortKey() } ?: 0L) - 1L
+        }
+
+        remoteNotes = remoteNotes.map {
+            if (it.id == item.id) it.copy(order = nextOrder) else it
+        }.sortedByDescending { it.sortKey() }
+        WorkspaceConfig.saveCachedNotes(this, currentWorkspaceId, remoteNotes)
+        rebuildDisplayNotes()
+
+        NoteRepository.updateSingleOrderAsync(
+            workspaceId = currentWorkspaceId,
+            noteId = item.id,
+            order = nextOrder,
             onSuccess = {},
             onError = { err -> showError(err) }
         )
@@ -1558,6 +1437,14 @@ class MainActivity : Activity() {
                 val canUp = position > 0 && !item.isPending && !displayNotes[position - 1].isPending
                 val canDown = position < displayNotes.lastIndex && !item.isPending && !displayNotes[position + 1].isPending
 
+                val topBtn = smallActionBtn(
+                    "Top",
+                    palette.surfaceAlt,
+                    if (canUp) palette.text else palette.muted
+                ) {
+                    if (canUp) moveNoteToEdge(position, toTop = true)
+                }.apply { isEnabled = canUp }
+
                 val upBtn = smallActionBtn(
                     "↑",
                     palette.surfaceAlt,
@@ -1574,9 +1461,21 @@ class MainActivity : Activity() {
                     if (canDown) swapNotesOrder(position, position + 1)
                 }.apply { isEnabled = canDown }
 
+                val bottomBtn = smallActionBtn(
+                    "Bottom",
+                    palette.surfaceAlt,
+                    if (canDown) palette.text else palette.muted
+                ) {
+                    if (canDown) moveNoteToEdge(position, toTop = false)
+                }.apply { isEnabled = canDown }
+
+                metaRow.addView(topBtn)
+                metaRow.addView(space(dp(4)))
                 metaRow.addView(upBtn)
-                metaRow.addView(space(dp(5)))
+                metaRow.addView(space(dp(4)))
                 metaRow.addView(downBtn)
+                metaRow.addView(space(dp(4)))
+                metaRow.addView(bottomBtn)
             } else if (!isEditing) {
                 val copyBtn = smallActionBtn("Copy", palette.surfaceAlt, palette.text) {
                     val clipText = if (item.title.isNotEmpty()) "${item.title}\n${item.text}" else item.text
@@ -1918,7 +1817,6 @@ class MainActivity : Activity() {
 
     companion object {
         private const val POLL_INTERVAL_MS = 5_000L
-        private const val REQ_DEVICE_CREDENTIAL = 5021
         private val URL_REGEX = Regex("""(?:https?://|www\.)[^\s<>"']+""", RegexOption.IGNORE_CASE)
         private val PHONE_REGEX = Regex("""\+?\d[\d\s\-()]{5,}\d""")
     }
